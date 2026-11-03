@@ -384,7 +384,10 @@ function foot_html() {
            . '<a href="https://xb4g.com/giin/tracker/otc-ruiji-yaku?ref=kkaigo-foot">OTC類似薬の保険給付見直し</a>（国会の質疑と政府答弁）</p>';
     }
     echo exb_about_html();
-    echo '</div></footer></body></html>';
+    echo '</div></footer>';
+    // 関連する記事（バイブコーディング的仕事ブログ）。AI が引用するこのページからブログへ内部リンク（2026-11-04・当社の公開先だけ）
+    if (($_SERVER['HTTP_HOST'] ?? '') === 'kurage.exbridge.jp' && @include_once __DIR__ . '/vibeblog_related.php') { echo vb_related(['介護', '事業所', '訪問看護', '福祉', '高齢者', '公開データ'], 'kkaigo'); }
+    echo '</body></html>';
 }
 
 /** 住所の入力欄。どのページからでも引き直せるように置く。 */
