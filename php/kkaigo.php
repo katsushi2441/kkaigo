@@ -330,7 +330,7 @@ function op_box($name, $where, $src_html) {
         echo '<div class="grid" style="margin-top:6px">';
         echo '<div class="card"><div style="font-size:16px;font-weight:800;color:var(--ink)">掲載・ITのご相談</div><div class="s" style="margin:4px 0 10px">このページの内容についてのご質問や、事業所の記録・請求・連絡の手間をシステムで減らしたいご相談を受け付けます（株式会社エクスブリッジ）。</div>'
            . '<a class="btn" rel="nofollow" href="https://exbridge.jp/contact.php?subject=' . $subj . '&amp;ref=' . h($r) . '-contact#form">相談する</a></div>';
-        echo '<div class="card"><div style="font-size:16px;font-weight:800;color:var(--ink)">AI-IT顧問契約</div><div class="s" style="margin:4px 0 10px">月15時間・税別15万円で、事業所の情報システム担当を引き受けます。介護・福祉の記録や事務の自動化も、この時間の中で作ります。名古屋市内の法人が対象です。</div>'
+        echo '<div class="card"><div style="font-size:16px;font-weight:800;color:var(--ink)">AI-IT顧問契約</div><div class="s" style="margin:4px 0 10px">月16時間・税別16万円で、事業所の情報システム担当を引き受けます。介護・福祉の記録や事務の自動化も、この時間の中で作ります。名古屋市内の法人が対象です。</div>'
            . '<a class="btn" href="https://exbridge.jp/ai-it-komon.html?ref=' . h($r) . '-komon">AI-IT顧問契約を見る</a></div>';
         echo '<div class="card"><div style="font-size:16px;font-weight:800;color:var(--ink)">販売代理店募集</div><div class="s" style="margin:4px 0 10px">取引先や同業の事業所に、当社のAI・業務システムを紹介するだけで報酬が出ます（最大30%）。営業や導入の作業は当社が行います。</div>'
            . '<a class="btn ghost" href="https://kurage.exbridge.jp/reseller.html?ref=' . h($r) . '-reseller">販売代理店の条件を見る</a></div>';
@@ -376,7 +376,7 @@ function foot_html() {
     // **人が来るページに、単価の高い商品の案内を置く。** 2026-09-24 実測で、
     // 流入のある下層ページに AI-IT顧問契約への導線が1本も無かった。
     echo '<p class="src">名古屋市内の会社なら、<a href="https://exbridge.jp/ai-it-komon.html?ref=kkaigo">AI-IT顧問契約</a>'
-       . '（月15時間・税別150,000円）の期間中に構築できる商品は、商品代金をいただかず当社が設置まで行います。'
+       . '（月16時間・税別160,000円）の期間中に構築できる商品は、商品代金をいただかず当社が設置まで行います。'
        . 'ソースコードごと御社の資産として残ります。</p>';
     // 国会での議論へのリンク（当社の公開先でだけ）。介護・医療の負担を調べに来た人に、関係する国会の質疑と答弁を見せる
     if (($_SERVER['HTTP_HOST'] ?? '') === 'kurage.exbridge.jp') {
