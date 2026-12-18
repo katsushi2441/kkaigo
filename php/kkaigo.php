@@ -386,6 +386,19 @@ function exb_about_html() {
 EXB_ABOUT;
 }
 
+// 事業所名・地域名で検索して来るのは、通う先・入る先を探している家族が多い。家族向けに電子書籍『介護施設の選び方』を1枠出す。
+// 当社の公開先でだけ出す（2026-12-19）。効果は exdirect の計測で ref=kkaigo-<場所>-book を数える。
+function book_box($where) {
+    if (($_SERVER['HTTP_HOST'] ?? '') !== 'kurage.exbridge.jp') return;
+    $u = 'https://www.exdirect.net/mind/kaigo-shisetsu#ref=kkaigo-' . $where . '-book';
+    echo '<a href="' . h($u) . '" class="panel" style="display:flex;gap:14px;align-items:center;text-decoration:none;color:inherit;border:2px solid #ecd9a6;background:#fffaf0">'
+       . '<img src="https://www.exdirect.net/mind/pub/kaigo-shisetsu/cover.jpg" alt="電子書籍『介護施設の選び方』の表紙" width="72" height="115" loading="lazy" style="width:72px;height:auto;flex:none;border-radius:4px;box-shadow:0 2px 8px rgba(0,0,0,.15)">'
+       . '<span style="display:block"><span style="display:block;font-size:12px;font-weight:700;color:#7a5a00">ご家族向けの電子書籍</span>'
+       . '<span style="display:block;font-size:17px;font-weight:800;color:var(--ink);margin:2px 0 4px">介護施設の選び方</span>'
+       . '<span style="display:block;font-size:13.5px;line-height:1.7">特養・老健・介護医療院・有料老人ホーム・サ高住の違い、要介護認定、費用と負担限度額の見方、見学と体験で聞くこと、申し込みと契約を、厚生労働省の資料と全国の公表データをもとにまとめました。AI に読ませて、候補の比較や見学の質問づくりにも使えます。</span>'
+       . '<span style="display:inline-block;margin-top:6px;font-size:13.5px;font-weight:700;color:var(--teal)">本の中身を見る ▸</span></span></a>';
+}
+
 function foot_html() {
     global $SELF, $META, $LATEST;
     echo '</div></main><footer><div class="wrap">';
@@ -673,6 +686,7 @@ if (preg_match('#^office/(\d+)$#', $path, $m)) {
        . h($o['pref'] . $o['city_key'] . 'の' . kl($o['kind'])) . 'をまとめて見る</a> '
        . '<a class="btn ghost" href="' . h($SELF . '/city/' . rawurlencode($o['pref']) . '/' . rawurlencode($o['city_key'])) . '">'
        . h($o['city_key']) . 'の介護事業所すべて</a></p>';
+    book_box('office');
     foot_html();
     exit;
 }
@@ -844,6 +858,7 @@ if (preg_match('#^corp/(.+)$#', $path, $m)) {
        . '上の法人番号と所在地でご確認ください。</p>';
     echo '<p><a class="btn ghost" href="' . h($SELF . '/corps') . '">ほかの法人を見る</a></p>';
     op_box($corp, 'corp', 'このページの内容は、事業所が都道府県等に報告し、厚生労働省の「介護サービス情報公表システム」で公表されているデータです。' . '内容を直すときは、公表システムでの報告内容を更新してください。当サイトは公表システムのオープンデータ（年2回）で更新します。' . '法人の事業所一覧を自社のサイトで出したい場合は、<a href="https://kappstore.exbridge.jp/app.php?id=57aebd041b7bab37&amp;ref=kkaigo-corp" target="_blank" rel="noopener">このシステムのオンプレミス版</a>があります。');
+    book_box('corp');
     foot_html();
     exit;
 }
@@ -938,6 +953,7 @@ if (preg_match('#^pref/([^/]+)$#', $path, $m)) {
     echo '</tbody></table></div><p class="src">ケアマネ事業所＝居宅介護支援、定期巡回＝定期巡回・随時対応型訪問介護看護、夜間対応型＝夜間対応型訪問介護、有料老人ホーム・軽費老人ホーム・サービス付き高齢者向け住宅は特定施設入居者生活介護の指定を受けているものです。</p></div>';
     echo '<h2>住所から、近くの事業所を探す</h2>';
     search_form($pref);
+    book_box('pref');
     foot_html();
     exit;
 }
@@ -1108,6 +1124,7 @@ if (preg_match('#^city/([^/]+)/([^/]+?)(?:/(?!k/)([^/]+))?(?:/k/([^/]+))?$#', $p
     }
     echo '<h2>住所から、近くの事業所を探す</h2>';
     search_form($place);
+    book_box('city');
     foot_html();
     exit;
 }
@@ -1448,4 +1465,5 @@ if ($q !== '') {
     }
     echo '</p></div>';
 }
+book_box($q !== '' ? 'search' : 'top');
 foot_html();
