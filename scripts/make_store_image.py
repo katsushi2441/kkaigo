@@ -36,10 +36,10 @@ bw = dr.textlength(badge, font=f_badge) + 44
 dr.rounded_rectangle([cx - bw / 2, 82, cx + bw / 2, 131], radius=24, fill='#e6f4f2', outline='#bfe3de')
 dr.text((cx, 106), badge, font=f_badge, fill='#0a726b', anchor='mm')
 
-dr.text((cx, 198), '訪問介護とケアマネ事業所を、', font=ImageFont.truetype(FB, 42), fill='#12202f', anchor='mm')
-dr.text((cx, 272), '住所ひとつで。', font=f_h, fill='#0a9a8f', anchor='mm')
-dr.text((cx, 344), '近くの事業所を、運営法人と連絡先つきで近い順に。', font=f_s, fill='#5d6b7a', anchor='mm')
-dr.text((cx, 384), '1年半で消えた事業所を、市区町村と法人ごとに数えます。', font=f_s, fill='#5d6b7a', anchor='mm')
+dr.text((cx, 198), '特養・老健・デイ・訪問介護まで17種別', font=ImageFont.truetype(FB, 40), fill='#12202f', anchor='mm')
+dr.text((cx, 272), '介護事業所を、住所ひとつで。', font=f_h, fill='#0a9a8f', anchor='mm')
+dr.text((cx, 344), '近くの事業所を、定員・運営法人・連絡先つきで近い順に。', font=f_s, fill='#5d6b7a', anchor='mm')
+dr.text((cx, 384), '公表データから消えた事業所も、市区町村と法人ごとに。', font=f_s, fill='#5d6b7a', anchor='mm')
 
 bt = 'PHP 1ファイル＋SQLite ／ 置くだけで動く'
 bw2 = dr.textlength(bt, font=f_band) / 2 + 34
