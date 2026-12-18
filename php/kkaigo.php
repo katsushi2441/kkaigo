@@ -1,22 +1,25 @@
 <?php
 /**
- * Kurage 訪問介護・ケアマネナビ（kkaigo）— PHP 1枚 + SQLite で動く。
+ * Kurage 介護事業所ナビ（kkaigo）— PHP 1枚 + SQLite で動く。
  *
- * 住所を入れると、近くの訪問介護・居宅介護支援（ケアマネ事業所）・定期巡回・随時対応型訪問介護看護・
- * 夜間対応型訪問介護を距離順に返す。利用できる曜日・電話・サイト・運営法人つき。
+ * 住所を入れると、近くの介護事業所を17種別（訪問介護・居宅介護支援（ケアマネ事業所）・特別養護老人ホーム・
+ * 介護老人保健施設・有料老人ホーム・サービス付き高齢者向け住宅・認知症グループホーム・デイサービス・
+ * 通所リハビリ・ショートステイ・定期巡回・夜間対応型ほか）から距離順に返す。定員（入所・通所系で公表されているもの）・
+ * 利用できる曜日・電話・サイト・運営法人つき。
  * 市区町村ごとに公表件数の推移と「前は載っていたのに、いまは載っていない事業所」、
  * 法人ごとに何か所持っていて何か所が消えたかを出す。
  *
  * 出どころは厚生労働省「介護サービス情報公表システム」のオープンデータ（毎年6月末・12月末時点）。
  * 営利・非営利を問わず二次利用できる（厚労省HP利用規約）。
  *
- * **この道具が言えること／言えないこと**
+ * **このシステムが言えること／言えないこと**
  *   言える … 公表データに載っている事業所と、その所在地・連絡先・運営法人・利用できる曜日
+ *   言える … 入所・通所・短期入所の定員（公表データに入っているものだけ。約半数は空欄）
  *   言える … ある時点の公表件数と、番号が公表データから消えたこと
  *   言えない … 空き状況・受け入れの可否（公表されていない）
- *   言えない … **定員**。訪問系とケアマネに定員という考え方が無い（CSVの0は0人ではない）
+ *   言えない … 訪問系とケアマネの定員（定員という考え方が無い。CSVの0や日付は定員ではない）
  *   言えない … 「廃止した」かどうか（消えた理由は公表データに無い。休止・再編も「消えた」に入る）
- *   言えない … 事業所の質・ヘルパーの人数（公表データに無い）
+ *   言えない … 事業所の質・職員の人数・利用料の実額（公表データに無い）
  *   時点は2つだけ（2024年12月末・2026年6月末）。厚労省の公開が2時点ぶんのため。
  *
  * 法人は法人番号ではなく正規化した法人名で束ねる（番号の空欄・ゆれがあるため）。
@@ -59,8 +62,8 @@ $ALIAS = array(
     '認知症対応型通所介護' => '認知症対応型デイサービス',
     '短期入所生活介護（ショートステイ）' => 'ショートステイ', '短期入所療養介護（老健）' => 'ショートステイ（老健）',
 );
-// 訪問系とケアマネに定員という考え方は無い（CSVの「定員」列は0）。画面に定員を出さない。
-// 入所・通所系は定員に意味があるので、0 のときだけ出さない。
+// 訪問系とケアマネに定員という考え方は無い（CSVの「定員」列は0や日付）。画面に定員を出さない。
+// 入所・通所・短期入所は build_db.py が定員を読む。空欄・0（約半数）は「公表データに定員が入っていません」と出す。
 $NO_CAPACITY = array('訪問介護', '居宅介護支援', '定期巡回・随時対応型訪問介護看護', '夜間対応型訪問介護');
 // 都道府県は JIS の順（北海道→沖縄）で出す。文字コード順に並べると「三重県」が先頭に来る。
 $PREFS = array('北海道', '青森県', '岩手県', '宮城県', '秋田県', '山形県', '福島県', '茨城県', '栃木県', '群馬県',
@@ -91,6 +94,20 @@ function tp_label($tp) { global $META; static $L = null; if ($L === null) { $L =
 function kl($kind) { global $ALIAS; return isset($ALIAS[$kind]) ? $ALIAS[$kind] : $kind; }
 /** 種別ごとの色分け。訪問介護が主役。 */
 function kcls($kind) { return $kind === '訪問介護' ? 'a' : ($kind === '居宅介護支援' ? 'b' : ''); }
+/** 種別に定員という考え方が無いときの文（訪問系・ケアマネ）。ある種別なら空。 */
+function no_cap_text($kind) {
+    global $NO_CAPACITY;
+    if (!in_array($kind, $NO_CAPACITY, true)) return '';
+    return $kind === '居宅介護支援' ? 'ケアマネ事業所に定員はありません' : '訪問系のため定員はありません';
+}
+/** 種別ごとの集計カードの定員の文。$v = array('n'=>件数,'cap'=>定員合計,'nocap'=>定員の無い件数)。 */
+function cap_sum_text($kind, $v) {
+    $t = no_cap_text($kind);
+    if ($t !== '') return $t;
+    if (!$v || empty($v['n'])) return '公表データにありません';
+    if (empty($v['cap'])) return '公表データに定員が入っていません';
+    return '定員 計' . n($v['cap']) . '人' . (!empty($v['nocap']) ? '（' . n($v['nocap']) . 'か所は公表データに定員なし）' : '');
+}
 
 /** 住所を 都道府県 と 市区町村 に割る。政令市は区ではなく市（名古屋市瑞穂区→名古屋市）。 */
 function split_address($addr) {
@@ -208,7 +225,7 @@ function national($db, $LATEST) {
 
 // ── 画面の部品 ─────────────────────────────────────────
 function head_html($title, $desc, $canon, $ld_extra = null) {
-    global $SELF, $SITE, $OGP, $META, $LATEST, $NAT;
+    global $SELF, $SITE, $OGP, $META, $LATEST, $NAT, $KINDS;
     $base = 'https://kurage.exbridge.jp' . $SELF;
     echo '<!doctype html><html lang="ja"><head><meta charset="utf-8">';
     echo '<meta name="viewport" content="width=device-width,initial-scale=1">';
@@ -256,12 +273,12 @@ function head_html($title, $desc, $canon, $ld_extra = null) {
         array('@type' => 'WebApplication', 'name' => $SITE,
               'url' => $base . '/', 'applicationCategory' => 'GovernmentApplication',
               'operatingSystem' => 'Web', 'inLanguage' => 'ja',
-              'description' => '住所を入れると、近くの訪問介護・ケアマネ事業所（居宅介護支援）・定期巡回・随時対応型訪問介護看護を距離順に返します。運営法人・連絡先つき。法人ごとに何か所持っているかもたどれます。',
+              'description' => '住所を入れると、近くの特別養護老人ホーム・介護老人保健施設・有料老人ホーム・デイサービス・ショートステイ・訪問介護・ケアマネ事業所（居宅介護支援）など' . count($KINDS) . '種別の介護事業所を距離順に返します。運営法人・連絡先・定員（公表されているもの）つき。法人ごとに何か所持っているかもたどれます。',
               'offers' => array('@type' => 'Offer', 'price' => '0', 'priceCurrency' => 'JPY'),
               'publisher' => array('@type' => 'Organization', 'name' => '株式会社エクスブリッジ', 'url' => 'https://exbridge.jp/')),
         array('@type' => 'Dataset',
-              'name' => '介護サービス情報公表システム（訪問介護とケアマネ事業所）' . tp_label($LATEST) . '時点',
-              'description' => '訪問介護・ケアマネ事業所（居宅介護支援）・定期巡回・随時対応型訪問介護看護・夜間対応型訪問介護の全国' . n($NAT['total']) . '事業所を、住所・緯度経度・運営法人つきで機械が読める形にしたもの。空き状況は公表されていないため含みません。訪問介護には定員の公表がありません。',
+              'name' => '介護サービス情報公表システム（介護事業所17種別）' . tp_label($LATEST) . '時点',
+              'description' => '特別養護老人ホーム・介護老人保健施設・有料老人ホーム・デイサービス・ショートステイ・訪問介護・ケアマネ事業所（居宅介護支援）など' . count($KINDS) . '種別の全国' . n($NAT['total']) . '事業所を、住所・緯度経度・運営法人・定員（入所・通所系で公表されているもの）つきで機械が読める形にしたもの。空き状況は公表されていないため含みません。訪問系とケアマネ事業所には定員という考え方がありません。',
               'url' => $base . '/data', 'inLanguage' => 'ja',
               'temporalCoverage' => substr($LATEST, 0, 4) . '-' . substr($LATEST, 4, 2),
               'creator' => array('@type' => 'Organization', 'name' => '厚生労働省'),
@@ -272,9 +289,9 @@ function head_html($title, $desc, $canon, $ld_extra = null) {
                   array('@type' => 'DataDownload', 'encodingFormat' => 'text/csv', 'contentUrl' => $base . '/data/gone.csv'))),
         array('@type' => 'FAQPage', 'mainEntity' => array(
             array('@type' => 'Question', 'name' => 'ケアマネ事業所と居宅介護支援事業所は同じものですか',
-                  'acceptedAnswer' => array('@type' => 'Answer', 'text' => '同じものです。制度の名前が「居宅介護支援」で、ケアマネジャー（介護支援専門員）がケアプランを作る事業所です。このサイトは全国の居宅介護支援' . n($NAT['kinds']['居宅介護支援']['n']) . 'か所と訪問介護' . n($NAT['kinds']['訪問介護']['n']) . 'か所を住所から探せます。')),
+                  'acceptedAnswer' => array('@type' => 'Answer', 'text' => '同じものです。制度の名前が「居宅介護支援」で、ケアマネジャー（介護支援専門員）がケアプランを作る事業所です。このサイトは全国の居宅介護支援' . n($NAT['kinds']['居宅介護支援']['n']) . 'か所を、訪問介護や特別養護老人ホームなどほかの16種別とあわせて住所から探せます。')),
             array('@type' => 'Question', 'name' => '事業所の空きや受け入れの可否は分かりますか',
-                  'acceptedAnswer' => array('@type' => 'Answer', 'text' => '分かりません。空き状況は公表データに含まれていません。訪問介護とケアマネ事業所には定員という考え方も無いので、定員も出しません。受けてもらえるかは事業所か地域包括支援センターへお問い合わせください。')),
+                  'acceptedAnswer' => array('@type' => 'Answer', 'text' => '分かりません。空き状況は公表データに含まれていません。特別養護老人ホームやデイサービスなど入所・通所系は、公表データに定員が入っていれば定員を出しています（空き数ではありません）。訪問介護とケアマネ事業所には定員という考え方がありません。受けてもらえるかは事業所か地域包括支援センターへお問い合わせください。')),
             array('@type' => 'Question', 'name' => '近所の訪問介護やケアマネ事業所は減っていますか',
                   'acceptedAnswer' => array('@type' => 'Answer', 'text' => '市区町村ごとに、2024年12月末と2026年6月末の公表件数と、前は載っていて今は載っていない事業所の一覧を出しています。全国では訪問介護が差し引きで増え、居宅介護支援が差し引きで減っていますが、どちらも1年半で3,000か所を超える事業所が公表データから消え、それ以上の数が新しく載っています。消えた理由（廃止・休止・法人の再編・登録の更新漏れ）は公表されていないため「廃止した」とは書きません。')),
             array('@type' => 'Question', 'name' => '同じ法人がいくつ事業所を持っているか分かりますか',
@@ -483,7 +500,7 @@ if ($path === 'api') {
     $res = array('query' => $q, 'address' => $g['title'], 'pref' => $pref, 'city' => $city,
                  'as_of' => tp_label($LATEST), 'source' => $META['source_url'],
                  'geocoded' => $g['ok'], 'offices' => array(), 'city_stats' => null,
-                 'note' => '空き状況は公表データに含まれないため返しません。訪問系とケアマネ事業所に定員という考え方はありません。');
+                 'note' => '空き状況は公表データに含まれないため返しません。capacity は入所・通所系で公表データに定員が入っているときだけ数値（空き数ではない）。訪問系とケアマネ事業所に定員という考え方はありません。');
     if ($g['ok']) {
         foreach (nearby($db, $g['lat'], $g['lon'], $km, $kind) as $r) {
             $res['offices'][] = array('kind' => $r['kind'], 'name' => $r['name'], 'corp' => $r['corp'],
@@ -505,10 +522,20 @@ if ($path === 'robots.txt') {
     exit;
 }
 
-// サイトマップの lastmod。**データベースの更新日**を使う（毎回 now を入れない）。
+// サイトマップの lastmod。**データの時点**を使う（毎回 now を入れない）。
 // 2026-09-22 実測: kurage.exbridge.jp のサイトマップ索引29本・143,563URLのうち、
 // Google が取得していたのは lastmod を持つ3本だけだった。残り26本は lastmod ゼロ。
-$LASTMOD = gmdate('Y-m-d', @filemtime($DB_PATH) ?: time());
+// 2026-12-19: ファイルの更新日（FTP で送るたびに変わる）をやめ、**データの時点の月末**にする（同じ型の他のナビ製品と同じ考え方）。
+// このデータの時点はファイル日付（20260709）で入っているので、build_db.py の tp_label と同じ規則で月末に直す
+// （1〜3月→前年12月末、4〜9月→6月末、10〜12月→12月末。20260709 → 2026-06-30）。
+// 1970年より前は出さない（出せないときは lastmod を付けない）。
+$LASTMOD = '';
+if (preg_match('/^(\d{4})(\d{2})\d{2}$/', (string)$LATEST, $lm) && (int)$lm[2] >= 1 && (int)$lm[2] <= 12) {
+    $ly = (int)$lm[1]; $lmo = (int)$lm[2];
+    if ($lmo <= 3) { $ly--; $lmo = 12; } elseif ($lmo <= 9) { $lmo = 6; } else { $lmo = 12; }
+    if ($ly >= 1970) { $LASTMOD = gmdate('Y-m-t', gmmktime(0, 0, 0, $lmo, 1, $ly)); }
+}
+$LM_TAG = $LASTMOD !== '' ? '<lastmod>' . $LASTMOD . '</lastmod>' : '';
 
 if ($path === 'sitemap.xml' || preg_match('#^sitemap-(\d+)\.xml$#', $path, $sm)) {
     header('Content-Type: application/xml; charset=utf-8');
@@ -517,44 +544,44 @@ if ($path === 'sitemap.xml' || preg_match('#^sitemap-(\d+)\.xml$#', $path, $sm))
         $n = (int)$db->query('SELECT count(*) FROM offices')->fetchColumn();
         $pages = (int)ceil($n / $per);
         echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">';
-        echo '<sitemap><loc>' . h($base . '/sitemap-0.xml') . '</loc><lastmod>' . $LASTMOD . '</lastmod></sitemap>';
-        for ($i = 1; $i <= $pages; $i++) { echo '<sitemap><loc>' . h($base . '/sitemap-' . $i . '.xml') . '</loc><lastmod>' . $LASTMOD . '</lastmod></sitemap>'; }
+        echo '<sitemap><loc>' . h($base . '/sitemap-0.xml') . '</loc>' . $LM_TAG . '</sitemap>';
+        for ($i = 1; $i <= $pages; $i++) { echo '<sitemap><loc>' . h($base . '/sitemap-' . $i . '.xml') . '</loc>' . $LM_TAG . '</sitemap>'; }
         echo '</sitemapindex>';
         exit;
     }
     echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">';
     if ((int)$sm[1] === 0) {
         foreach (array('/', '/corps', '/gone', '/data', '/about') as $u) {
-            echo '<url><loc>' . h($base . $u) . '</loc><lastmod>' . $LASTMOD . '</lastmod><changefreq>monthly</changefreq></url>';
+            echo '<url><loc>' . h($base . $u) . '</loc>' . $LM_TAG . '<changefreq>monthly</changefreq></url>';
         }
-        foreach ($PREFS as $pp) { echo '<url><loc>' . h($base . '/pref/' . rawurlencode($pp)) . '</loc><lastmod>' . $LASTMOD . '</lastmod><changefreq>monthly</changefreq></url>'; }
+        foreach ($PREFS as $pp) { echo '<url><loc>' . h($base . '/pref/' . rawurlencode($pp)) . '</loc>' . $LM_TAG . '<changefreq>monthly</changefreq></url>'; }
         $st = $db->query('SELECT DISTINCT pref, city_key FROM offices ORDER BY pref, city_key');
         foreach ($st as $r) {
-            echo '<url><loc>' . h($base . '/city/' . rawurlencode($r['pref']) . '/' . rawurlencode($r['city_key'])) . '</loc><lastmod>' . $LASTMOD . '</lastmod><changefreq>monthly</changefreq></url>';
+            echo '<url><loc>' . h($base . '/city/' . rawurlencode($r['pref']) . '/' . rawurlencode($r['city_key'])) . '</loc>' . $LM_TAG . '<changefreq>monthly</changefreq></url>';
         }
         // 法人ページは2か所以上持つ法人だけ索引に入れる。1か所しかない法人のページは
         // 事業所ページと中身が同じになるので、薄いページを量産しない。
         $st = $db->query("SELECT corp_key FROM offices WHERE corp_key <> '' GROUP BY corp_key HAVING count(*) >= 2 ORDER BY count(*) DESC");
         foreach ($st as $r) {
-            echo '<url><loc>' . h($base . '/corp/' . rawurlencode($r['corp_key'])) . '</loc><lastmod>' . $LASTMOD . '</lastmod><changefreq>monthly</changefreq></url>';
+            echo '<url><loc>' . h($base . '/corp/' . rawurlencode($r['corp_key'])) . '</loc>' . $LM_TAG . '<changefreq>monthly</changefreq></url>';
         }
         // 政令市・東京23区は区ページも索引に入れる（「名古屋市中区 訪問介護」で探す人が多い）
         $st = $db->query('SELECT DISTINCT pref, city_key, city FROM offices WHERE city <> city_key ORDER BY pref, city_key, city');
         foreach ($st as $r) {
-            echo '<url><loc>' . h($base . '/city/' . rawurlencode($r['pref']) . '/' . rawurlencode($r['city_key']) . '/' . rawurlencode($r['city'])) . '</loc><lastmod>' . $LASTMOD . '</lastmod><changefreq>monthly</changefreq></url>';
+            echo '<url><loc>' . h($base . '/city/' . rawurlencode($r['pref']) . '/' . rawurlencode($r['city_key']) . '/' . rawurlencode($r['city'])) . '</loc>' . $LM_TAG . '<changefreq>monthly</changefreq></url>';
         }
         // **市区町村 × 種別のページ。** 住民は「横浜市 特別養護老人ホーム」のように
         // 市区町村＋種別で検索する（実測 月390）。**事業所が1か所もない組み合わせは出さない**
         // （中身の無いページを何万枚も索引に送ることになる）。
         $st = $db->query('SELECT pref, city_key, kind, count(*) n FROM offices GROUP BY pref, city_key, kind HAVING n > 0 ORDER BY pref, city_key, kind');
         foreach ($st as $r) {
-            echo '<url><loc>' . h($base . '/city/' . rawurlencode($r['pref']) . '/' . rawurlencode($r['city_key']) . '/k/' . rawurlencode($r['kind'])) . '</loc><lastmod>' . $LASTMOD . '</lastmod><changefreq>monthly</changefreq></url>';
+            echo '<url><loc>' . h($base . '/city/' . rawurlencode($r['pref']) . '/' . rawurlencode($r['city_key']) . '/k/' . rawurlencode($r['kind'])) . '</loc>' . $LM_TAG . '<changefreq>monthly</changefreq></url>';
         }
     } else {
         $off = ($sm[1] - 1) * $per;
         $st = $db->prepare('SELECT id FROM offices ORDER BY id LIMIT ? OFFSET ?');
         $st->execute(array($per, $off));
-        foreach ($st as $r) { echo '<url><loc>' . h($base . '/office/' . $r['id']) . '</loc><lastmod>' . $LASTMOD . '</lastmod><changefreq>yearly</changefreq></url>'; }
+        foreach ($st as $r) { echo '<url><loc>' . h($base . '/office/' . $r['id']) . '</loc>' . $LM_TAG . '<changefreq>yearly</changefreq></url>'; }
     }
     echo '</urlset>';
     exit;
@@ -563,20 +590,22 @@ if ($path === 'sitemap.xml' || preg_match('#^sitemap-(\d+)\.xml$#', $path, $sm))
 if ($path === 'llms.txt') {
     header('Content-Type: text/plain; charset=utf-8');
     echo "# $SITE\n\n";
-    echo "住所から、訪問介護・ケアマネ事業所（居宅介護支援）・定期巡回・随時対応型訪問介護看護を距離順に探せます。法人ごとの事業所数もたどれます。\n";
-    echo "出どころは 厚生労働省（独立行政法人福祉医療機構）介護サービス情報公表システムのオープンデータ（" . tp_label($LATEST) . "時点）。\n\n";
+    echo "住所から、特別養護老人ホーム・介護老人保健施設・有料老人ホーム・サービス付き高齢者向け住宅・認知症グループホーム・デイサービス・ショートステイ・訪問介護・ケアマネ事業所（居宅介護支援）など" . count($KINDS) . "種別の介護事業所を距離順に探せます。法人ごとの事業所数もたどれます。\n";
+    echo "出どころは 厚生労働省 介護サービス情報公表システムのオープンデータ（" . tp_label($LATEST) . "時点）。\n\n";
     echo "## 収録\n";
-    foreach ($NAT['kinds'] as $k => $v) { echo "- $k: " . n($v['n']) . "事業所\n"; }
+    foreach ($KINDS as $k) { $v = isset($NAT['kinds'][$k]) ? $NAT['kinds'][$k] : array('n' => 0, 'cap' => 0); echo "- $k: " . n($v['n']) . "事業所" . (!empty($v['cap']) ? "（定員の公表 " . n($v['n'] - (isset($v['nocap']) ? $v['nocap'] : 0)) . "か所・計" . n($v['cap']) . "人）" : '') . "\n"; }
     echo "- 合計 " . n($NAT['total']) . "事業所 / 緯度経度は全件あり\n\n";
     echo "## 言えないこと（重要）\n";
-    echo "- 空き状況は公表データに無いので出しません。訪問系とケアマネ事業所に定員という考え方はありません。\n";
+    echo "- 空き状況は公表データに無いので出しません。定員は空き数ではありません。\n";
+    echo "- 定員は入所・通所・短期入所の種別で、公表データに入っているものだけ出します（約半数は空欄）。訪問系とケアマネ事業所に定員という考え方はありません。\n";
     echo "- 公表データから消えた事業所について、廃止したかどうかは分かりません。消えた事実だけを書いています。\n";
     echo "- 公表件数の増加は事業所の増加とは限りません。自治体の登録が進んだぶんが混ざります。\n\n";
     echo "## 使い方\n";
-    echo "- 画面: $base/?q=住所&kind=訪問介護&km=5\n";
-    echo "- API : $base/api?q=住所&kind=訪問介護&km=5 （JSON）\n";
+    echo "- 画面: $base/?q=住所&kind=特別養護老人ホーム&km=5\n";
+    echo "- API : $base/api?q=住所&kind=特別養護老人ホーム&km=5 （JSON）\n";
     echo "- 都道府県: $base/pref/{都道府県}\n";
-    echo "- 市区町村: $base/city/{都道府県}/{市区町村}（政令市は .../{市区町村}/{区} まで）\n";
+    echo "- 市区町村: $base/city/{都道府県}/{市区町村}（政令市は .../{市区町村}/{区} まで。種別で絞るときは .../k/{種別}）\n";
+    echo "- 運営法人: $base/corps , 公表データから消えた事業所: $base/gone\n";
     echo "- CSV : $base/data/offices.csv , $base/data/gone.csv\n";
     exit;
 }
@@ -609,8 +638,16 @@ if (preg_match('#^office/(\d+)$#', $path, $m)) {
        . h($o['pref'] . $o['city'] . $o['addr']) . '</p>';
     op_jump();
     echo '<div class="panel"><div class="grid">';
+    $nct = no_cap_text($o['kind']);
     echo '<div class="card"><div class="k">利用できる曜日</div><div class="v" style="font-size:16px">' . ($o['days'] ? h($o['days']) : '公表なし') . '</div>'
-       . '<div class="s">訪問系・ケアマネに定員はありません</div></div>';
+       . ($nct !== '' ? '<div class="s">' . h($nct) . '</div>' : '') . '</div>';
+    if ($nct === '') {
+        // 入所・通所・短期入所。定員は公表データに入っているときだけ数を出す（空き数ではない）
+        $hascap = $o['capacity'] !== null && $o['capacity'] !== '';
+        echo '<div class="card"><div class="k">定員</div><div class="v"' . ($hascap ? '' : ' style="font-size:16px"') . '>'
+           . ($hascap ? n($o['capacity']) . '<span style="font-size:14px">人</span>' : '公表なし') . '</div>'
+           . '<div class="s">' . ($hascap ? '公表データの定員。空き数ではありません' : '公表データに定員が入っていません') . '</div></div>';
+    }
     echo '<div class="card"><div class="k">電話</div><div class="v" style="font-size:18px">' . ($o['tel'] ? h($o['tel']) : '—') . '</div><div class="s">空きは事業所へ直接</div></div>';
     $cn = $db->prepare('SELECT count(*) FROM offices WHERE corp_key = ?');
     $cn->execute(array($o['corp_key']));
@@ -632,8 +669,10 @@ if (preg_match('#^office/(\d+)$#', $path, $m)) {
     $shown = 0;
     foreach ($near as $r) { if ((int)$r['id'] === (int)$o['id']) { continue; } office_card($r); $shown++; if ($shown >= 8) { break; } }
     if (!$shown) { echo '<p class="lead">半径5km以内に、ほかの事業所は公表データにありません。</p>'; }
-    echo '<p><a class="btn ghost" href="' . h($SELF . '/city/' . rawurlencode($o['pref']) . '/' . rawurlencode($o['city_key'])) . '">'
-       . h($o['pref'] . $o['city_key']) . 'の訪問介護をまとめて見る</a></p>';
+    echo '<p><a class="btn ghost" href="' . h($SELF . '/city/' . rawurlencode($o['pref']) . '/' . rawurlencode($o['city_key']) . '/k/' . rawurlencode($o['kind'])) . '">'
+       . h($o['pref'] . $o['city_key'] . 'の' . kl($o['kind'])) . 'をまとめて見る</a> '
+       . '<a class="btn ghost" href="' . h($SELF . '/city/' . rawurlencode($o['pref']) . '/' . rawurlencode($o['city_key'])) . '">'
+       . h($o['city_key']) . 'の介護事業所すべて</a></p>';
     foot_html();
     exit;
 }
@@ -644,27 +683,26 @@ if (preg_match('#^office/(\d+)$#', $path, $m)) {
 // 記者や議員にとっては「まとめて消えた法人がいる」が手がかりになる。
 if ($path === 'corps') {
     $kw = isset($_GET['q']) ? trim($_GET['q']) : '';
-    $title = '訪問介護・ケアマネ事業所を運営している法人の一覧（事業所数の多い順）';
-    $desc = '訪問介護を運営する法人を、いま公表されている事業所の数の多い順に並べました。'
+    $title = '介護事業所を運営している法人の一覧（事業所数の多い順）';
+    $desc = '特別養護老人ホーム・デイサービス・訪問介護・ケアマネ事業所など' . count($KINDS) . '種別の介護事業所を運営する法人を、いま公表されている事業所の数の多い順に並べました。'
           . '都道府県の数と、公表データから消えた事業所の数つき。' . tp_label($LATEST) . '時点。';
     head_html($title . '｜' . $SITE, $desc, '/corps');
     echo '<h1>運営法人から探す</h1>';
-    $ncorp = (int)$db->query("SELECT count(DISTINCT corp_key) FROM offices WHERE kind='訪問介護' AND corp_key <> ''")->fetchColumn();
-    $ngh = (int)$db->query("SELECT count(*) FROM offices WHERE kind='訪問介護'")->fetchColumn();
-    echo '<p class="lead">全国' . n($ngh) . 'か所の訪問介護を<strong>' . n($ncorp) . '法人</strong>が運営しています'
-       . '（1法人あたり平均' . number_format($ngh / max(1, $ncorp), 2) . 'か所）。'
+    $ncorp = (int)$META['corps'];
+    $nall = (int)$NAT['total'];
+    echo '<p class="lead">全国' . n($nall) . 'か所の介護事業所（' . count($KINDS) . '種別）を<strong>' . n($ncorp) . '法人</strong>が運営しています'
+       . '（1法人あたり平均' . number_format($nall / max(1, $ncorp), 2) . 'か所）。'
        . 'ほとんどは1〜2か所ですが、上位には全国に数百か所を持つ法人がいます。</p>';
     echo '<div class="panel"><form class="form" method="get" action="' . h($SELF) . '/corps">';
     echo '<input type="text" name="q" value="' . h($kw) . '" placeholder="法人名で絞る（例: 社会福祉法人）" aria-label="法人名">';
     echo '<button class="btn" type="submit">絞る</button></form></div>';
 
-    $sql = "SELECT corp_key, max(corp) corp, count(*) n, count(DISTINCT pref) np,
-                   sum(CASE WHEN kind='訪問介護' THEN 1 ELSE 0 END) gh
+    $sql = "SELECT corp_key, max(corp) corp, count(*) n, count(DISTINCT pref) np, count(DISTINCT kind) nk
             FROM offices";
-    // 法人名が空欄の事業所（訪問介護175か所）は1法人として束ねない
+    // 法人名が空欄の事業所は1法人として束ねない
     $sql .= " WHERE corp_key <> ''"; $args = array();
     if ($kw !== '') { $sql .= ' AND corp LIKE ?'; $args[] = '%' . $kw . '%'; }
-    $sql .= ' GROUP BY corp_key ORDER BY gh DESC, n DESC LIMIT 200';
+    $sql .= ' GROUP BY corp_key ORDER BY n DESC, np DESC LIMIT 200';
     $st = $db->prepare($sql); $st->execute($args);
     $rows = $st->fetchAll();
     if (!count($rows)) {
@@ -672,23 +710,22 @@ if ($path === 'corps') {
     } else {
         if ($kw !== '') { echo '<p class="lead">「' . h($kw) . '」を含む法人：<strong>' . n(count($rows)) . '件</strong>' . (count($rows) >= 200 ? '（多い順に200件まで）' : '') . '</p>'; }
         $goneq = $db->prepare("SELECT count(*) FROM gone WHERE corp_key=?");
-        // 「消えた」は事業所全体の数。左の「訪問介護」列と基準が違うので見出しに書く
-        echo '<div class="tscroll"><table class="t"><thead><tr><th>運営法人</th><th class="n">訪問介護</th><th class="n">事業所全体</th><th class="n">都道府県</th><th class="n">消えた<br><span style="font-size:11px;font-weight:400;color:var(--mut)">事業所全体</span></th></tr></thead><tbody>';
+        echo '<div class="tscroll"><table class="t"><thead><tr><th>運営法人</th><th class="n">事業所</th><th class="n">種別</th><th class="n">都道府県</th><th class="n">消えた<br><span style="font-size:11px;font-weight:400;color:var(--mut)">事業所</span></th></tr></thead><tbody>';
         foreach ($rows as $r) {
             $goneq->execute(array($r['corp_key']));
             $gn = (int)$goneq->fetchColumn();
             echo '<tr><td><a href="' . h($SELF . '/corp/' . rawurlencode($r['corp_key'])) . '">' . h($r['corp']) . '</a></td>'
-               . '<td class="n">' . n($r['gh']) . '</td><td class="n">' . n($r['n']) . '</td>'
+               . '<td class="n">' . n($r['n']) . '</td><td class="n">' . n($r['nk']) . '</td>'
                . '<td class="n">' . n($r['np']) . '</td><td class="n">' . ($gn ? n($gn) : '—') . '</td></tr>';
         }
         echo '</tbody></table></div>';
     }
-    echo '<p class="src">「消えた」は事業所全体（訪問介護・居宅介護支援・定期巡回・随時対応型訪問介護看護・夜間対応型訪問介護の4種別）の数です。'
-       . '訪問介護だけの内訳は法人ページでご覧ください。'
-       . '<strong>消えた数だけを見ないでください</strong>——左の「訪問介護」「事業所全体」と並べて読みます。'
+    echo '<p class="src">「事業所」「消えた」は、このサイトが扱う' . count($KINDS) . '種別（訪問介護・ケアマネ事業所・特別養護老人ホーム・介護老人保健施設・有料老人ホーム・デイサービス・ショートステイなど）を合わせた数です。'
+       . '「種別」はそのうち何種類を運営しているか。種別ごとの内訳は法人ページでご覧ください。事業所の多い順。'
+       . '<strong>消えた数だけを見ないでください</strong>——左の「事業所」と並べて読みます。'
        . 'いまの数がそれ以上に多い法人は、法人の再編で事業所番号が付け替わった可能性が高く、事業所が無くなったという話ではありません。</p>';
     echo '<p class="src">法人は<strong>法人番号ではなく正規化した法人名</strong>で束ねています。法人番号には入力ゆれがあり'
-       . '（空欄が1,853件、同じ法人名に別の番号がついている例も多数）、番号で束ねると同じ法人がばらけて数え落とすためです。'
+       . '（空欄が' . n($META['corp_no_blank'] ?? 0) . '件、同じ法人名に別の番号がついている例も多数）、番号で束ねると同じ法人がばらけて数え落とすためです。'
        . 'そのぶん同名の別法人が混ざることがあるので、法人ページで法人番号と所在地をご確認ください。</p>';
     foot_html();
     exit;
@@ -725,9 +762,9 @@ if (preg_match('#^corp/(.+)$#', $path, $m)) {
     $gone_after = 0;
     foreach ($gones as $r) { if ($r['last_tp'] >= '20250101') { $gone_after++; } }
 
-    $title = $corp . 'が運営する訪問介護・ケアマネ事業所' . n($gh) . 'か所（都道府県別・一覧）';
-    $desc = $corp . 'は' . tp_label($LATEST) . '時点で、訪問介護・ケアマネ事業所' . n($gh) . 'か所を含む'
-          . n(count($offs)) . 'か所を' . n(count($prefs)) . '都道府県で公表しています。'
+    $title = $corp . 'が運営する介護事業所' . n(count($offs)) . 'か所（都道府県別・一覧）';
+    $desc = $corp . 'は' . tp_label($LATEST) . '時点で、介護事業所'
+          . n(count($offs)) . 'か所（' . implode('・', array_map(function ($k) use ($kc) { return kl($k) . n($kc[$k]); }, array_slice(array_keys($kc), 0, 4))) . (count($kc) > 4 ? 'ほか' : '') . '）を' . n(count($prefs)) . '都道府県で公表しています。'
           . (count($gones) ? '公表データから消えた事業所は' . n(count($gones)) . 'か所（2024年12月末から2026年6月末までの1年半が' . n($gone_after) . 'か所）。' : '')
           . '消えた理由は公表されていません。';
     $ld = array('@type' => 'Organization', 'name' => $corp,
@@ -740,8 +777,9 @@ if (preg_match('#^corp/(.+)$#', $path, $m)) {
     op_jump();
     echo '<p class="lead">' . h(tp_label($LATEST)) . '時点で公表されている、この法人の事業所です。</p>';
     echo '<div class="panel"><div class="grid">';
-    echo '<div class="card"><div class="k">訪問介護</div><div class="v">' . n($gh) . '<span style="font-size:14px">か所</span></div>'
-       . '<div class="s">訪問介護</div></div>';
+    $kc_sorted = $kc; arsort($kc_sorted); $k_top = key($kc_sorted);
+    echo '<div class="card"><div class="k">いちばん多い種別</div><div class="v">' . ($k_top !== null ? n($kc[$k_top]) : '0') . '<span style="font-size:14px">か所</span></div>'
+       . '<div class="s">' . ($k_top !== null ? h(kl($k_top)) : 'いま公表されている事業所はありません') . '</div></div>';
     echo '<div class="card"><div class="k">事業所全体</div><div class="v">' . n(count($offs)) . '<span style="font-size:14px">か所</span></div>'
        . '<div class="s">' . h(implode('／', array_map(function ($k) use ($kc) { return kl($k) . n($kc[$k]); }, array_keys($kc)))) . '</div></div>';
     echo '<div class="card"><div class="k">広がり</div><div class="v">' . n(count($prefs)) . '<span style="font-size:14px">都道府県</span></div>'
@@ -819,9 +857,9 @@ if (preg_match('#^pref/([^/]+)$#', $path, $m)) {
         echo '<h1>見つかりません</h1>'; search_form(); foot_html(); exit;
     }
     $kc = array(); $total = 0;
-    $st = $db->prepare('SELECT kind, count(*) n, sum(capacity) cap FROM offices WHERE pref=? GROUP BY kind');
+    $st = $db->prepare('SELECT kind, count(*) n, sum(capacity) cap, sum(capacity IS NULL) nocap FROM offices WHERE pref=? GROUP BY kind');
     $st->execute(array($pref));
-    foreach ($st as $r) { $kc[$r['kind']] = array('n' => (int)$r['n'], 'cap' => (int)$r['cap']); $total += (int)$r['n']; }
+    foreach ($st as $r) { $kc[$r['kind']] = array('n' => (int)$r['n'], 'cap' => (int)$r['cap'], 'nocap' => (int)$r['nocap']); $total += (int)$r['n']; }
     if (!$total) {
         http_response_code(404);
         head_html('見つかりません｜' . $SITE, '公表データにありません。', '/');
@@ -834,18 +872,20 @@ if (preg_match('#^pref/([^/]+)$#', $path, $m)) {
     $st->execute(array($pref));
     foreach ($st as $r) { $gone_n += (int)$r['n']; if ($r['last_tp'] >= '20250101') { $gone_after += (int)$r['n']; } }
 
-    $title = $pref . 'の訪問介護・ケアマネ事業所一覧（市区町村別・' . n($a) . 'か所）';
-    $desc = $pref . 'の訪問介護・ケアマネ事業所' . n($a) . 'か所、居宅介護支援' . n($b) . 'か所など事業所計' . n($total) . 'か所を市区町村別にまとめました。'
-          . '住所・電話・運営法人つき。2024年12月末から2026年6月末までの1年半に公表データから消えた事業所は' . n($gone_after) . '件。' . tp_label($LATEST) . '時点。';
+    $tok = isset($kc['特別養護老人ホーム']) ? $kc['特別養護老人ホーム']['n'] : 0;
+    $day = isset($kc['通所介護（デイサービス）']) ? $kc['通所介護（デイサービス）']['n'] : 0;
+    $title = $pref . 'の介護事業所一覧（市区町村別・' . n($total) . 'か所）';
+    $desc = $pref . 'の特別養護老人ホーム' . n($tok) . 'か所、デイサービス' . n($day) . 'か所、訪問介護' . n($a) . 'か所、ケアマネ事業所（居宅介護支援）' . n($b) . 'か所など介護事業所計' . n($total) . 'か所を市区町村別にまとめました。'
+          . '住所・電話・運営法人・定員（公表されているもの）つき。2024年12月末から2026年6月末までの1年半に公表データから消えた事業所は' . n($gone_after) . '件。' . tp_label($LATEST) . '時点。';
     head_html($title . '｜' . $SITE, $desc, '/pref/' . rawurlencode($pref));
-    echo '<h1>' . h($pref) . 'の訪問介護・ケアマネ事業所</h1>';
-    echo '<p class="lead">' . h(tp_label($LATEST)) . '時点で公表されている訪問介護と、居宅介護支援・定期巡回・随時対応型訪問介護看護などの事業所を市区町村別にまとめました。</p>';
+    echo '<h1>' . h($pref) . 'の介護事業所</h1>';
+    echo '<p class="lead">' . h(tp_label($LATEST)) . '時点で公表されている特別養護老人ホーム・介護老人保健施設・有料老人ホーム・デイサービス・ショートステイ・訪問介護・ケアマネ事業所など' . count($KINDS) . '種別の事業所を市区町村別にまとめました。</p>';
     echo '<div class="panel"><div class="grid">';
     foreach ($KINDS as $k) {
         $v = isset($kc[$k]) ? $kc[$k] : null;
         echo '<div class="card' . ($v ? '' : ' none') . '"><div class="k">' . h(kl($k)) . '</div>';
         echo '<div class="v">' . ($v ? n($v['n']) . '<span style="font-size:14px">か所</span>' : '0') . '</div>';
-        echo '<div class="s">' . ($v && $v['cap'] ? '定員 計' . n($v['cap']) . '人' : '定員という考え方がありません') . '</div></div>';
+        echo '<div class="s">' . h(cap_sum_text($k, $v)) . '</div></div>';
     }
     echo '</div></div>';
 
@@ -895,7 +935,7 @@ if (preg_match('#^pref/([^/]+)$#', $path, $m)) {
         foreach ($KINDS as $k) { echo '<td class="n">' . (isset($kk[$k]) ? n($kk[$k]) : '—') . '</td>'; }
         echo '<td class="n">' . n(array_sum($kk)) . '</td></tr>';
     }
-    echo '</tbody></table></div><p class="src">ケアマネ事業所＝居宅介護支援、定期巡回＝定期巡回・随時対応型訪問介護看護、夜間対応型＝夜間対応型訪問介護です。</p></div>';
+    echo '</tbody></table></div><p class="src">ケアマネ事業所＝居宅介護支援、定期巡回＝定期巡回・随時対応型訪問介護看護、夜間対応型＝夜間対応型訪問介護、有料老人ホーム・軽費老人ホーム・サービス付き高齢者向け住宅は特定施設入居者生活介護の指定を受けているものです。</p></div>';
     echo '<h2>住所から、近くの事業所を探す</h2>';
     search_form($pref);
     foot_html();
@@ -922,7 +962,7 @@ if (preg_match('#^city/([^/]+)/([^/]+?)(?:/(?!k/)([^/]+))?(?:/k/([^/]+))?$#', $p
     if (!$s['total'] && !count($s['gone'])) {
         http_response_code(404);
         head_html('見つかりません｜' . $SITE, '指定された市区町村は公表データにありません。', '/');
-        echo '<h1>公表データにありません</h1><p class="lead">' . h($pref . $ck) . 'の訪問介護などの事業所は、いまの公表データに載っていません。</p>';
+        echo '<h1>公表データにありません</h1><p class="lead">' . h($pref . $ck) . 'の介護事業所は、いまの公表データに載っていません。</p>';
         search_form(); foot_html(); exit;
     }
     $where = 'pref=? AND city_key=?'; $args = array($pref, $ck);
@@ -995,7 +1035,7 @@ if (preg_match('#^city/([^/]+)/([^/]+?)(?:/(?!k/)([^/]+))?(?:/k/([^/]+))?$#', $p
         echo '<' . $tag . ' class="card' . ($v ? '' : ' none') . '"' . ($v ? ' href="' . h($href) . '" style="text-decoration:none;color:inherit' . ($on ? ';outline:2px solid var(--teal)' : '') . '"' : '') . '>';
         echo '<div class="k">' . h(kl($k)) . '</div>';
         echo '<div class="v">' . ($v ? n($v['n']) . '<span style="font-size:14px">か所</span>' : '0') . '</div>';
-        echo '<div class="s">' . ($v && $v['cap'] ? '定員 計' . n($v['cap']) . '人' . ($v['nocap'] ? '（' . n($v['nocap']) . 'か所は定員の公表なし）' : '') : '定員という考え方がありません') . '</div></' . $tag . '>';
+        echo '<div class="s">' . h(cap_sum_text($k, $v)) . '</div></' . $tag . '>';
     }
     if ($kind1) { echo '<div class="card"><div class="k">すべての種別</div><div class="v" style="font-size:16px"><a href="' . h($SELF . $cbase) . '">' . h($place) . 'の全事業所</a></div></div>'; }
     echo '</div></div>';
@@ -1074,8 +1114,8 @@ if (preg_match('#^city/([^/]+)/([^/]+?)(?:/(?!k/)([^/]+))?(?:/k/([^/]+))?$#', $p
 
 // ── 公表データから消えた事業所（全国） ───────────────────
 if ($path === 'gone') {
-    $title = '訪問介護・ケアマネ事業所が公表データから消えた数の推移（全国・都道府県別・法人別）';
-    $desc = '訪問介護・居宅介護支援・定期巡回・随時対応型訪問介護看護などについて、前の時点には公表されていて次の時点には載っていない事業所の数を、時点ごとに数えました。都道府県別と運営法人別の内訳、CSVつき。';
+    $title = '介護事業所が公表データから消えた数（全国・都道府県別・法人別）';
+    $desc = '特別養護老人ホーム・デイサービス・訪問介護・ケアマネ事業所など' . count($KINDS) . '種別の介護事業所について、前の時点には公表されていて次の時点には載っていない事業所の数を、種別ごとに数えました。都道府県別と運営法人別の内訳、CSVつき。';
     head_html($title . '｜' . $SITE, $desc, '/gone');
     echo '<h1>公表データから消えた事業所</h1>';
     echo '<p class="lead">厚生労働省の公表データは時点ごとに出ます。ある時点に載っていた事業所番号が、次から載らなくなることがあります。'
@@ -1107,47 +1147,58 @@ if ($path === 'gone') {
             $before[$p0][$k0] = (isset($before[$p0][$k0]) ? $before[$p0][$k0] : 0) + (int)$r['n'];
         }
     }
+    // 列は消えた数の多い種別を中心に。入所系（特養・老健・有料・サ高住・軽費・グループホーム）はまとめて1列にする
+    $res_kinds = array('特別養護老人ホーム', '介護老人保健施設', '地域密着型特別養護老人ホーム', '有料老人ホーム（特定施設）',
+                       'サービス付き高齢者向け住宅（特定施設）', '軽費老人ホーム（特定施設）', '認知症対応型共同生活介護（グループホーム）');
+    $day_kinds = array('通所介護（デイサービス）', '地域密着型通所介護', '通所リハビリテーション', '認知症対応型通所介護');
+    $sumk = function ($kk, $ks) { $t = 0; foreach ($ks as $k) { if (isset($kk[$k])) { $t += $kk[$k]; } } return $t; };
     $rows = array();
     foreach ($after as $p => $kk) {
-        $a = isset($kk['訪問介護']) ? $kk['訪問介護'] : 0;
-        $b0 = isset($kk['居宅介護支援']) ? $kk['居宅介護支援'] : 0;
-        $rows[] = array('pref' => $p, 'a_after' => $a, 'a_before' => $b0, 'all' => array_sum($kk));
+        $rows[] = array('pref' => $p, 'home' => isset($kk['訪問介護']) ? $kk['訪問介護'] : 0,
+                        'cm' => isset($kk['居宅介護支援']) ? $kk['居宅介護支援'] : 0,
+                        'res' => $sumk($kk, $res_kinds), 'day' => $sumk($kk, $day_kinds), 'all' => array_sum($kk));
     }
-    usort($rows, function ($x, $y) { return $y['a_after'] - $x['a_after']; });
-    echo '<div class="tscroll"><table class="t"><thead><tr><th>都道府県</th><th class="n">訪問介護</th><th class="n">ケアマネ事業所</th><th class="n">4種別の合計</th></tr></thead><tbody>';
+    usort($rows, function ($x, $y) { return $y['all'] - $x['all']; });
+    echo '<div class="tscroll"><table class="t"><thead><tr><th>都道府県</th><th class="n">訪問介護</th><th class="n">ケアマネ事業所</th><th class="n">入所・居住系</th><th class="n">通所系</th><th class="n">' . count($KINDS) . '種別の合計</th></tr></thead><tbody>';
     foreach ($rows as $r) {
-        echo '<tr><td><a href="' . h($SELF . '/pref/' . rawurlencode($r['pref'])) . '">' . h($r['pref']) . '</a></td><td class="n">' . n($r['a_after'])
-           . '</td><td class="n">' . n($r['a_before']) . '</td><td class="n">' . n($r['all']) . '</td></tr>';
+        echo '<tr><td><a href="' . h($SELF . '/pref/' . rawurlencode($r['pref'])) . '">' . h($r['pref']) . '</a></td><td class="n">' . n($r['home'])
+           . '</td><td class="n">' . n($r['cm']) . '</td><td class="n">' . n($r['res']) . '</td><td class="n">' . n($r['day'])
+           . '</td><td class="n">' . n($r['all']) . '</td></tr>';
     }
     echo '</tbody></table></div>';
-    echo '<p class="src">4種別＝訪問介護・ケアマネ事業所（居宅介護支援）・定期巡回・随時対応型訪問介護看護・夜間対応型訪問介護。訪問介護の多い順。</p>';
+    echo '<p class="src">' . count($KINDS) . '種別＝このサイトが扱う全種別（' . h(implode('・', array_map('kl', $KINDS))) . '）。'
+       . '入所・居住系＝特別養護老人ホーム・介護老人保健施設・地域密着型特別養護老人ホーム・有料老人ホーム・サービス付き高齢者向け住宅・軽費老人ホーム・グループホーム（認知症）。'
+       . '通所系＝デイサービス・地域密着型デイサービス・通所リハビリテーション・認知症対応型デイサービス。合計には定期巡回・夜間対応型・ショートステイも入ります。合計の多い順。</p>';
 
     // ── ここがこの製品の眼目。**消えた事業所は、法人に偏る。** ────────────
-    echo '<h2>運営法人ごとに見る（訪問介護が消えた数の多い順）</h2>';
+    echo '<h2>運営法人ごとに見る（消えた事業所の多い順）</h2>';
     echo '<p class="lead">消えた事業所は、全国にまんべんなく散っているわけではありません。'
-       . '同じ法人の訪問介護が、同じ時点にまとめて消えていることがあります。</p>';
-    echo '<p class="lead"><strong>消えた数だけを見ないでください。</strong>右端の「いま公表されている訪問介護」と並べて読みます。'
+       . '同じ法人の事業所が、同じ時点にまとめて消えていることがあります。</p>';
+    echo '<p class="lead"><strong>消えた数だけを見ないでください。</strong>右端の「いま公表されている事業所」と並べて読みます。'
        . '消えた数が多くても<strong>いまの数がそれ以上に多い法人</strong>は、法人の再編などで事業所番号が付け替わった可能性が高く、'
        . 'サービスが無くなったという話ではありません。逆に<strong>消えた数が多くていまの数が少ない法人</strong>は、実際に事業を畳んだか、'
        . '指定を取り消されたか、別の法人へ渡したかのどれかです。'
        . '<strong>どちらなのかは公表データには書かれていません。</strong>'
        . 'ここで分かるのは「この法人の名前で公表されていた事業所番号が、公表データから消えた」ということだけです。</p>';
-    echo '<div class="tscroll"><table class="t"><thead><tr><th>運営法人</th><th class="n">消えた訪問介護</th><th class="n">いま公表されている訪問介護</th></tr></thead><tbody>';
-    $q = $db->query("SELECT g.corp_key, max(g.corp) corp, count(*) n,
-                            sum(CASE WHEN g.last_tp >= '20250101' THEN 1 ELSE 0 END) after_n
-                     FROM gone g WHERE g.kind='訪問介護' AND g.corp_key <> ''
+    echo '<div class="tscroll"><table class="t"><thead><tr><th>運営法人</th><th class="n">消えた事業所</th><th>消えた種別の内訳</th><th class="n">いま公表されている事業所</th></tr></thead><tbody>';
+    $q = $db->query("SELECT g.corp_key, max(g.corp) corp, count(*) n
+                     FROM gone g WHERE g.corp_key <> ''
                      GROUP BY g.corp_key ORDER BY n DESC LIMIT 40");
-    $now = $db->prepare("SELECT count(*) FROM offices WHERE kind='訪問介護' AND corp_key=?");
+    $now = $db->prepare("SELECT count(*) FROM offices WHERE corp_key=?");
+    $brk = $db->prepare("SELECT kind, count(*) n FROM gone WHERE corp_key=? GROUP BY kind ORDER BY n DESC");
     foreach ($q as $r) {
         $now->execute(array($r['corp_key']));
         $live = (int)$now->fetchColumn();
+        $brk->execute(array($r['corp_key']));
+        $parts = array(); foreach ($brk as $b) { $parts[] = kl($b['kind']) . n($b['n']); }
         echo '<tr><td><a href="' . h($SELF . '/corp/' . rawurlencode($r['corp_key'])) . '">' . h($r['corp']) . '</a></td>'
-           . '<td class="n">' . n($r['n']) . '</td>'
+           . '<td class="n">' . n($r['n']) . '</td><td style="font-size:12.5px">' . h(implode('・', $parts)) . '</td>'
            . '<td class="n">' . ($live ? n($live) : '0') . '</td></tr>';
     }
     echo '</tbody></table></div>';
+    echo '<p class="src">「消えた事業所」「いま公表されている事業所」は、このサイトが扱う' . count($KINDS) . '種別を合わせた数です。</p>';
     echo '<p class="src">法人は<strong>法人番号ではなく正規化した法人名</strong>で束ねています。法人番号には入力ゆれがあり'
-       . '（空欄が1,853件、同じ法人名に別の番号がついている例も多数）、番号で束ねると同じ法人がばらけて数え落とすためです。'
+       . '（空欄が' . n($META['corp_no_blank'] ?? 0) . '件、同じ法人名に別の番号がついている例も多数）、番号で束ねると同じ法人がばらけて数え落とすためです。'
        . 'そのぶん同名の別法人が混ざることがあります。</p>';
     echo '<p><a class="btn ghost" href="' . h($SELF . '/data/gone.csv') . '">消えた事業所の一覧をCSVで取る</a></p>';
     echo '<h2>市区町村ごとに見る</h2>';
@@ -1158,25 +1209,30 @@ if ($path === 'gone') {
 
 // ── データ ─────────────────────────────────────────────
 if ($path === 'data') {
-    head_html('訪問介護・ケアマネ事業所のデータをダウンロード（CSV・API）｜' . $SITE,
-        '全国' . n($NAT['total']) . '事業所の一覧CSVと、住所から引けるJSON APIです。出典表示のうえ自由に使えます。', '/data');
+    head_html('介護事業所のデータをダウンロード（CSV・API）｜' . $SITE,
+        '特別養護老人ホーム・デイサービス・訪問介護・ケアマネ事業所など' . count($KINDS) . '種別・全国' . n($NAT['total']) . '事業所の一覧CSVと、住所から引けるJSON APIです。出典表示のうえ自由に使えます。', '/data');
     echo '<h1>データ</h1>';
     echo '<p class="lead">画面で見せているものと同じデータです。加工元が公開データなので、そのまま持ち出せる形で置いています。</p>';
     echo '<div class="panel"><h3>CSV</h3><ul class="plain">';
-    echo '<li><a href="' . h($SELF . '/data/offices.csv') . '">offices.csv</a> — ' . n($NAT['total']) . '事業所（種別・住所・緯度経度・運営法人・利用できる曜日・連絡先）</li>';
+    echo '<li><a href="' . h($SELF . '/data/offices.csv') . '">offices.csv</a> — ' . n($NAT['total']) . '事業所（' . count($KINDS) . '種別・住所・緯度経度・運営法人・定員・利用できる曜日・連絡先）</li>';
     echo '<li><a href="' . h($SELF . '/data/gone.csv') . '">gone.csv</a> — 公表データから消えた事業所と、最後に公表された時点</li>';
     echo '</ul><h3>JSON API</h3>';
     echo '<p class="src">' . h($base) . '/api?q=<em>住所</em>&amp;kind=<em>種別</em>&amp;km=<em>範囲</em></p>';
     echo '<p><a class="btn ghost" href="' . h($SELF . '/api?q=' . rawurlencode('名古屋市中区三の丸3-1-1') . '&km=3') . '">試しに叩いてみる</a></p>';
     echo '<h3>出典表示</h3><p class="src">' . h($META['attribution']) . '</p></div>';
-    echo '<div class="panel"><h3>収録している数</h3><div class="tscroll"><table class="t"><thead><tr><th>サービス種別</th><th class="n">事業所</th></tr></thead><tbody>';
+    echo '<div class="panel"><h3>収録している数</h3><div class="tscroll"><table class="t"><thead><tr><th>サービス種別</th><th class="n">事業所</th><th class="n">定員の公表</th><th class="n">定員の合計</th></tr></thead><tbody>';
     foreach ($KINDS as $k) {
         $v = isset($NAT['kinds'][$k]) ? $NAT['kinds'][$k] : array('n' => 0, 'cap' => 0);
+        $nc = no_cap_text($k) !== '';
+        $withcap = $v['n'] - (isset($v['nocap']) ? $v['nocap'] : 0);
         echo '<tr><td>' . h(kl($k)) . ($k !== kl($k) ? '<br><span style="font-size:11px;color:var(--mut)">' . h($k) . '</span>' : '')
-           . '</td><td class="n">' . n($v['n']) . '</td></tr>';
+           . '</td><td class="n">' . n($v['n']) . '</td>'
+           . '<td class="n">' . ($nc ? '—' : n($withcap) . 'か所') . '</td><td class="n">' . ($nc ? '定員なし' : n($v['cap']) . '人') . '</td></tr>';
     }
-    echo '</tbody></table></div><p class="src"><strong>訪問介護とケアマネ事業所に定員はありません。</strong>'
-       . 'CSVの定員列には0が入っていますが、0人という意味ではありません。</p></div>';
+    echo '</tbody></table></div><p class="src"><strong>訪問介護・ケアマネ事業所・定期巡回・夜間対応型には定員という考え方がありません。</strong>'
+       . 'CSVの定員列には0や日付のような値が入っていますが、定員ではないので読んでいません。'
+       . '入所・通所・短期入所は、公表データに定員が入っている事業所だけ定員を出しています（入っていないものは空欄。0人という意味ではありません）。'
+       . '日付の混入など明らかに定員でない値（1,000以上、地域密着型デイサービスの18人超、地域密着型特別養護老人ホームの29人超）は読んでいません。</p></div>';
     foot_html();
     exit;
 }
@@ -1187,29 +1243,31 @@ if ($path === 'about') {
         'データの出どころ、分かること、分からないことを書いています。空き状況は公表されていないため扱いません。', '/about');
     echo '<h1>このサイトについて</h1>';
     echo '<div class="panel"><h3>何が分かるか</h3><ul class="plain">'
-       . '<li>住所から、近くにある訪問介護・ケアマネ事業所（居宅介護支援）・定期巡回・随時対応型訪問介護看護・夜間対応型訪問介護（距離順）</li>'
-       . '<li>それぞれの所在地・電話・利用できる時間・事業所のサイト・運営法人</li>'
+       . '<li>住所から、近くにある介護事業所（距離順）。扱うのは次の' . count($KINDS) . '種別です：' . h(implode('・', array_map('kl', $KINDS))) . '</li>'
+       . '<li>それぞれの所在地・電話・利用できる曜日・事業所のサイト・運営法人</li>'
+       . '<li>入所・通所・短期入所の<strong>定員</strong>（公表データに入っているものだけ）</li>'
        . '<li>市区町村ごとの公表件数の推移と、公表データから消えた事業所</li>'
        . '<li><strong>運営法人ごとに、いくつ持っていて、いくつ消えたか</strong>（同じ法人が全国に何か所持っているかをたどれます）</li>'
        . '</ul></div>';
     echo '<div class="panel"><h3>何が分からないか（ここが大事です）</h3><ul class="plain">'
        . '<li><strong>空き状況は分かりません。</strong>公表データに入っていないからです。受けてもらえるかは事業所か地域包括支援センターへお問い合わせください。</li>'
-       . '<li><strong>定員はありません。</strong>訪問系とケアマネ事業所に定員という考え方が無いからです。CSVの「定員」列には0以外の値も入っていますが、定義書に説明が無く定員とは別の何かなので、読んでいません。</li>'
-       . '<li><strong>利用料の実額は分かりません。</strong>公表データに無いからです。訪問介護で実際に払う額は事業所ごとに違います。</li>'
+       . '<li><strong>定員は、入所・通所・短期入所の種別で、公表データに入っているものだけ出しています。</strong>特別養護老人ホームやデイサービスでも約半数は定員が空欄で、その事業所には「公表データに定員が入っていません」と出します。定員は空き数ではありません。</li>'
+       . '<li><strong>訪問介護・ケアマネ事業所・定期巡回・夜間対応型に定員はありません。</strong>定員という考え方が無いからです。CSVの「定員」列には0や日付のような値が入っていますが、定員ではないので読んでいません。</li>'
+       . '<li><strong>利用料の実額は分かりません。</strong>公表データに無いからです。実際に払う額は事業所ごとに違います。</li>'
        . '<li><strong>消えた事業所が廃止したかどうかは分かりません。</strong>公表データから消えた、という事実だけを書いています。事業が別の法人に引き継がれて、番号だけが変わった場合も「消えた」に数えられます。</li>'
        . '<li><strong>公表件数が増えた＝事業所が増えた、ではありません。</strong>自治体の登録が進んだぶんが混ざります。だから全国の増減は「公表された件数」と書いています。</li>'
-       . '<li><strong>ヘルパーやケアマネの人数・サービスの質は分かりません。</strong>公表データに無いからです。事業所にご確認ください。</li>'
+       . '<li><strong>職員（ヘルパー・ケアマネ・看護職員など）の人数・サービスの質は分かりません。</strong>公表データに無いからです。事業所にご確認ください。</li>'
        . '<li>利用には<strong>要介護・要支援の認定</strong>が要ります。まず市区町村の介護保険の窓口か地域包括支援センターにご相談ください。</li>'
-       . '<li>高齢者の<strong>訪問看護は含みません（別の道具 khokan にあります）</strong>。あれは別の制度で、データも別です。</li>'
+       . '<li>高齢者の<strong>訪問看護は含みません（別のシステム khokan にあります）</strong>。データも別です。</li>'
        . '</ul></div>';
     echo '<div class="panel"><h3>法人をどう束ねているか</h3>'
        . '<p>法人ごとのページは、<strong>法人番号ではなく正規化した法人名</strong>で束ねています。'
-       . '公表データの法人番号には空欄が1,853件あり、同じ法人名に別の番号がついている例も多数あります。'
+       . '公表データの法人番号には空欄が' . n($META['corp_no_blank'] ?? 0) . '件あり、同じ法人名に別の番号がついている例も多数あります。'
        . '番号で束ねると同じ法人がばらけて、消えた事業所を数え落とします。</p>'
        . '<p class="src">そのぶん、同じ名前の別法人（社会福祉法人◯◯会が複数の県に実在する場合など）が混ざることがあります。'
        . '法人ページには法人番号と所在地を併記しているので、そこで見分けてください。</p></div>';
     echo '<div class="panel"><h3>データの出どころ</h3>'
-       . '<p>厚生労働省（独立行政法人福祉医療機構）が公開している<a href="' . h($META['source_url']) . '" rel="nofollow">介護サービス情報公表システムのオープンデータ</a>です。'
+       . '<p>厚生労働省が公開している<a href="' . h($META['source_url']) . '" rel="nofollow">介護サービス情報公表システムのオープンデータ</a>です。'
        . '営利・非営利を問わず二次利用できると明記された公開データで、毎年6月末・12月末時点で公開されます。'
        . 'このサイトは' . h(tp_label($LATEST)) . '時点のものを使っています（取り込み ' . h($META['built_at']) . '）。</p>'
        . '<p class="src">' . h($META['attribution']) . '</p></div>';
@@ -1240,8 +1298,8 @@ $nb = $NAT['kinds']['居宅介護支援']['n'];
 $ward_here = ($q !== '' && $g) ? ward_of($g['title'], $ck) : '';
 $place_here = $pref . ($ward_here ? $ward_here : $ck);
 if ($q !== '' && $pref && $ck) {
-    $title = $place_here . 'の訪問介護・ケアマネ事業所を住所から探す（近い順）';
-    $desc = $place_here . 'の近くにある訪問介護・ケアマネ事業所（居宅介護支援）・定期巡回・随時対応型訪問介護看護を、距離順に運営法人つきで表示しました。'
+    $title = $place_here . 'の介護事業所を住所から探す（近い順）';
+    $desc = $place_here . 'の近くにある特別養護老人ホーム・デイサービス・訪問介護・ケアマネ事業所など' . count($KINDS) . '種別の介護事業所を、距離順に運営法人つきで表示しました。'
           . tp_label($LATEST) . '時点の公表データ。空き状況は各事業所へお問い合わせください。';
 } else {
     // **題名は扱っている範囲に合わせる。** 2026-09-24 に17種別へ広げたのに
@@ -1249,14 +1307,15 @@ if ($q !== '' && $pref && $ck) {
     // **題名は全角32字以内。** それ以上はスマホの検索結果で「…」に切られる。
     // head_html が '｜' . $SITE を足すので、ここは短くしておく。
     $title = '特養・デイサービス・訪問介護を住所から探す';
-    $desc = '住所を入れると、近くの訪問介護' . n($na) . 'か所・ケアマネ事業所（居宅介護支援）' . n($nb) . 'か所・定期巡回・随時対応型訪問介護看護を距離順に表示します。'
-          . '市区町村ごとの公表件数の推移、公表データから消えた事業所、運営法人ごとの事業所数も見られます。国のオープンデータのみ使用。';
+    $desc = '住所を入れると、近くの特別養護老人ホーム・介護老人保健施設・有料老人ホーム・デイサービス・ショートステイ・訪問介護・ケアマネ事業所など'
+          . count($KINDS) . '種別・全国' . n($NAT['total']) . 'か所の介護事業所を距離順に表示します。'
+          . '定員（公表されているもの）、市区町村ごとの公表件数の推移、公表データから消えた事業所、運営法人ごとの事業所数も見られます。国のオープンデータのみ使用。';
 }
 head_html($title . '｜' . $SITE, $desc, '/');
 
 echo '<h1>' . ($q !== '' ? h(($pref && $ck) ? $place_here . 'の介護事業所' : '検索結果') : '介護事業所を住所から探す（特養・デイサービス・訪問介護ほか17種別）') . '</h1>';
 if ($q === '') {
-    echo '<p class="lead">住所を入れると、近くにある訪問介護・ケアマネ事業所（居宅介護支援）・定期巡回・随時対応型訪問介護看護を近い順に出します。'
+    echo '<p class="lead">住所を入れると、近くにある特別養護老人ホーム・介護老人保健施設・有料老人ホーム・デイサービス・ショートステイ・訪問介護・ケアマネ事業所（居宅介護支援）など' . count($KINDS) . '種別の介護事業所を近い順に出します。'
        . '国が公開しているデータだけを使っています。<strong>空き状況は公表されていないので扱いません。</strong>'
        . '受けてもらえるかは事業所か地域包括支援センターに聞くしかありません。利用には要介護・要支援の認定が要ります。</p>';
 }
@@ -1271,7 +1330,7 @@ if ($q !== '') {
            . '「発表されていない」という意味ではありません。市区町村名だけ（例: 名古屋市中区）でもう一度お試しください。</p></div>';
     } else {
         echo '<p class="lead">' . h($g['title']) . ' から ' . (int)$km . 'km 以内'
-           . ($kind ? '／' . h($kind) : '') . '：<strong>' . n(count($list)) . '件</strong>'
+           . ($kind ? '／' . h(kl($kind)) : '') . '：<strong>' . n(count($list)) . '件</strong>'
            . (count($list) >= 40 ? '（近い順に40件まで）' : '') . '</p>';
         if (!count($list)) {
             echo '<div class="panel"><p>この範囲には、公表データに載っている事業所がありません。範囲を広げるか、種別の指定を外してお試しください。</p></div>';
@@ -1285,7 +1344,7 @@ if ($q !== '') {
             $v = isset($cs['kinds'][$k]) ? $cs['kinds'][$k] : null;
             echo '<div class="card' . ($v ? '' : ' none') . '"><div class="k">' . h(kl($k)) . '</div>';
             echo '<div class="v">' . ($v ? n($v['n']) . '<span style="font-size:14px">か所</span>' : '0') . '</div>';
-            echo '<div class="s">' . ($v && $v['cap'] ? '定員 計' . n($v['cap']) . '人' : '定員という考え方がありません') . '</div></div>';
+            echo '<div class="s">' . h(cap_sum_text($k, $v)) . '</div></div>';
         }
         echo '</div>';
         if (count($cs['gone'])) {
@@ -1311,9 +1370,10 @@ if ($q !== '') {
     foreach ($KINDS as $k) {
         $v = $NAT['kinds'][$k];
         echo '<div class="card"><div class="k">' . h(kl($k)) . '</div><div class="v">' . n($v['n']) . '<span style="font-size:14px">か所</span></div>';
-        echo '<div class="s">' . ($v['cap'] ? '定員 計' . n($v['cap']) . '人' : '定員という考え方がありません') . '</div></div>';
+        echo '<div class="s">' . h(cap_sum_text($k, $v)) . '</div></div>';
     }
-    echo '</div><p class="src">' . h(tp_label($LATEST)) . '時点。<strong>訪問介護とケアマネ事業所に定員という考え方はありません</strong>。'
+    echo '</div><p class="src">' . h(tp_label($LATEST)) . '時点。定員は、入所・通所・短期入所で公表データに定員が入っている事業所だけの合計です（空き数ではありません）。'
+       . '<strong>訪問介護・ケアマネ事業所・定期巡回・夜間対応型に定員という考え方はありません</strong>。'
        . '</p></div>';
 
     $sum_after = 0; $sum_before = 0; $cap_after = 0;

@@ -1,26 +1,37 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""厚労省 介護サービス情報公表システムのオープンデータ CSV から、画面が読む SQLite を作る（訪問介護・ケアマネ）。
+"""厚労省 介護サービス情報公表システムのオープンデータ CSV から、画面が読む SQLite を作る（17種別）。
 
   /usr/bin/python3 scripts/build_db.py
   → php/kkaigo_data/kkaigo.sqlite
 
-入力は scripts/fetch_kaigo.py が /mnt/data/kkaigo/raw に落とした CSV。
-扱うのは 訪問介護（110）・居宅介護支援（430＝ケアマネ事業所）・夜間対応型訪問介護（710）・
-定期巡回・随時対応型訪問介護看護（760）。訪問看護は別製品 khokan の領域なので入れない。
+入力は scripts/fetch_kaigo.py が /mnt/data/kkaigo/raw に落とした CSV。扱うのは次の17種別（2026-09-24 に4→17）。
+  訪問・ケアマネ … 訪問介護（110）・居宅介護支援（430＝ケアマネ事業所）・夜間対応型訪問介護（710）・
+                   定期巡回・随時対応型訪問介護看護（760）
+  入所 … 特別養護老人ホーム（510）・介護老人保健施設（520）・地域密着型特別養護老人ホーム（540）・
+          認知症対応型共同生活介護（320）・特定施設の有料老人ホーム（331）／軽費老人ホーム（332）／
+          サービス付き高齢者向け住宅（334）
+  通所 … 通所介護（150）・通所リハビリテーション（160）・地域密着型通所介護（780）・認知症対応型通所介護（720）
+  短期入所 … 短期入所生活介護（210）・短期入所療養介護（老健・220）
+訪問看護は別製品 khokan の領域なので入れない。
 
 **時点が2つしか無い**（2024年12月末＝ファイル日付20250106、2026年6月末＝20260709）。
 だから「消えた」は、この1区間（1年半）の話。画面では期間を必ず書く。
 
-**訪問系に定員は無い。**CSV の「定員」列には 0 が入っている。0人ではなく「定員という考え方が無い」。
-画面には定員を出さない。
+**定員は入所・通所・短期入所の種別だけ読む**（CAP_CODES）。訪問系・ケアマネは定員という考え方が無く、
+CSV の「定員」列には 0 や日付のような値（20241225 など）が入っているので読まない（None）。
+入所・通所系でも **約半数は定員が空欄か 0**（公表データに入っていない）。0・空欄は None にし、
+日付の混入など明らかに定員でない値（1,000以上）も None にする。地域密着型は制度上の上限
+（地域密着型通所介護 18人以下・地域密着型特養 29人以下）を超える値を None にする
+（地域密着型通所介護は約14%が18人超＝延べ人数などが入っている）。
 
 法人は **法人番号ではなく正規化した法人名** で束ねる（番号の空欄・ゆれがある）。
 
-テーブルは3つ（同じ型の他のナビ製品と同じ形）。
+テーブルは4つ（同じ型の他のナビ製品と同じ形）。
   offices … 最新時点の全事業所。緯度経度つき。
   counts  … 時点 × 種別 × 市区町村 の公表件数。
-  gone    … 前の時点に載っていて最新には載っていない事業所番号（法人つき）。
+  gone    … 前の時点に載っていて最新には載っていない事業所番号（法人つき・最後の定員つき）。
+  meta    … 時点・出典・トップページ用の集計。
 
 **増減の言い方に気をつける。**公表件数は「公表された件数」であって事業所数ではない。
 消えた理由は公表されていないので「廃止」とは書かない（休止・法人再編での番号付け替えも「消えた」に入る）。
@@ -55,6 +66,10 @@ KINDS = {
 }
 # **表示名は検索されている言い方に寄せる。** 510 は制度上「介護老人福祉施設」だが、
 # 住民は「特別養護老人ホーム」で検索する（横浜市 特別養護老人ホーム 390／介護老人福祉施設は実測0）。
+# 定員を読む種別（入所・通所・短期入所）。訪問系・ケアマネ（110/430/710/760）は読まない。
+CAP_CODES = {"510", "520", "540", "320", "331", "332", "334", "150", "160", "780", "720", "210", "220"}
+# 制度上の上限がある種別。超えた値は定員ではない（延べ人数などの混入）ので読まない。
+CAP_LIMIT = {"780": 18, "540": 29}
 SRC_URL = "https://www.mhlw.go.jp/stf/kaigo-kouhyou_opendata.html"
 ATTRIBUTION = "出典: 介護サービス情報公表システム（厚生労働省）のオープンデータを加工して作成"
 
@@ -150,6 +165,16 @@ def to_int(s: str):
     return int(s) if s.isdigit() else None
 
 
+def capacity(code: str, r: dict):
+    """定員。入所・通所・短期入所だけ。0・空欄・明らかに定員でない値は None（公表データに定員が無い）。"""
+    if code not in CAP_CODES:
+        return None
+    v = to_int(r.get("定員", ""))
+    if not v or v >= 1000 or v > CAP_LIMIT.get(code, 999):
+        return None
+    return v
+
+
 
 # 携帯電話の番号（070・080・090）は載せない（2026-12-01）。
 # 公表データには事業所の電話として個人の携帯が入っていることがあり、元役員の個人の番号に
@@ -212,7 +237,7 @@ def main() -> int:
                 r["電話番号"].strip(), r.get("FAX番号", "").strip(), r.get("URL", "").strip(),
                 float(r["緯度"]) if r["緯度"].strip() else None,
                 float(r["経度"]) if r["経度"].strip() else None,
-                None,   # 訪問系・ケアマネに定員は無い。CSVの定員列は0以外も入り合計4千万人分になる＝定員ではない。読まない
+                capacity(code, r),   # 訪問系・ケアマネは None（定員列に日付などが入り、合計4千万人分になる＝定員ではない）
                 r.get("利用可能曜日", "").strip(), r.get("利用可能曜日特記事項", "").strip(),
                 r.get("高齢者の方と障害者の方が同時一体的に利用できるサービス", "").strip(),
                 r.get("備考", "").strip(), r["都道府県コード又は市町村コード"].strip()))
@@ -234,7 +259,7 @@ def main() -> int:
                 if no:
                     last_seen[(kind, no)] = (tp, r["事業所名"].strip(), pref, city, ck,
                                              r["法人の名称"].strip(), r["法人番号"].strip(),
-                                             corp_key(r["法人の名称"]), None)
+                                             corp_key(r["法人の名称"]), capacity(code, r))
             for (pref, ck), n in tally.items():
                 conn.execute("INSERT INTO counts (tp,kind,pref,city_key,n) VALUES (?,?,?,?,?)", (tp, kind, pref, ck, n))
                 n_counts += 1
@@ -258,12 +283,13 @@ def main() -> int:
         "corps": str(conn.execute("SELECT count(DISTINCT corp_key) FROM offices WHERE corp_key <> ''").fetchone()[0]),
         "source_url": SRC_URL, "attribution": ATTRIBUTION,
         "built_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "cap_kinds": json.dumps([KINDS[c] for c in KINDS if c in CAP_CODES], ensure_ascii=False),
     }
     # トップページの集計は**取り込み時に計算して meta に埋める**。
     # 73,098件を毎リクエスト GROUP BY すると heteml で18秒かかった（2026-09-22 実測。他ページは0.25秒）。
     nat = {"kinds": {}, "total": 0, "capacity": 0, "series": {}, "gone": {}}
-    for kind, n, cap in conn.execute("SELECT kind, count(*), sum(capacity) FROM offices GROUP BY kind"):
-        nat["kinds"][kind] = {"n": n, "cap": int(cap or 0)}; nat["total"] += n; nat["capacity"] += int(cap or 0)
+    for kind, n, cap, nocap in conn.execute("SELECT kind, count(*), sum(capacity), sum(capacity IS NULL) FROM offices GROUP BY kind"):
+        nat["kinds"][kind] = {"n": n, "cap": int(cap or 0), "nocap": int(nocap or 0)}; nat["total"] += n; nat["capacity"] += int(cap or 0)
     for tp, kind, n in conn.execute("SELECT tp, kind, sum(n) FROM counts GROUP BY tp, kind ORDER BY tp"):
         nat["series"].setdefault(kind, {})[tp] = n
     for tp, kind, n, cap in conn.execute("SELECT last_tp, kind, count(*), sum(capacity) FROM gone GROUP BY last_tp, kind ORDER BY last_tp"):
@@ -281,6 +307,7 @@ def main() -> int:
         "top_corps_json": json.dumps(top, ensure_ascii=False),
         "ncorp_main": str(conn.execute("SELECT count(DISTINCT corp_key) FROM offices WHERE kind=? AND corp_key <> ''", (main_kind,)).fetchone()[0]),
         "zero_json": json.dumps(zero, ensure_ascii=False),
+        "corp_no_blank": str(conn.execute("SELECT count(*) FROM offices WHERE corp_no = ''").fetchone()[0]),
         "pref_counts_json": json.dumps({p: n for p, n in conn.execute("SELECT pref, count(*) FROM offices GROUP BY pref")}, ensure_ascii=False),
     })
     conn.executemany("INSERT INTO meta (k,v) VALUES (?,?)", list(meta.items()))
@@ -288,9 +315,9 @@ def main() -> int:
     conn.commit()
 
     print(f"最新時点 {latest}（{tp_label(latest)}） / 事業所 {n_off:,}件 / 件数表 {n_counts:,}行 / 消えた番号 {n_gone:,}件")
-    for kind, n, ncity, cap in conn.execute(
-            "SELECT kind, count(*), count(DISTINCT pref||city_key), sum(capacity IS NOT NULL) FROM offices GROUP BY kind"):
-        print(f"  {kind}: {n:,}件 / {ncity:,}市区町村 / 定員あり {cap:,}（0のはず）")
+    for kind, n, ncity, ncap, cap in conn.execute(
+            "SELECT kind, count(*), count(DISTINCT pref||city_key), sum(capacity IS NOT NULL), sum(capacity) FROM offices GROUP BY kind"):
+        print(f"  {kind}: {n:,}件 / {ncity:,}市区町村 / 定員あり {ncap:,}件（計{int(cap or 0):,}人）")
     miss = conn.execute("SELECT count(*) FROM offices WHERE lat IS NULL OR lon IS NULL").fetchone()[0]
     print(f"  緯度経度が無い: {miss}件")
     for t in tps:
