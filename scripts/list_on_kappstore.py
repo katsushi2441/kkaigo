@@ -20,7 +20,7 @@ import sys
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-NAME = "Kurage 訪問介護・ケアマネナビ（住所→近くの訪問介護・ケアマネ事業所・消えた事業所つき・PHP1ファイル）"
+NAME = "Kurage 介護事業所ナビ（住所→近くの特養・老健・デイ・訪問介護など17種別・定員つき・PHP1ファイル）"
 DEMO = "https://kurage.exbridge.jp/kkaigo.php/"
 PRICE = 50000  # 税抜。税込55,000円
 ZIP = f"{ROOT}/outputs/kurage-kaigo-navi.zip"
