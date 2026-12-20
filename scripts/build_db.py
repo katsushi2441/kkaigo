@@ -53,6 +53,14 @@ ROOT = Path(__file__).resolve().parent.parent
 RAW = Path(os.environ.get("KKAIGO_RAW_DIR", "/mnt/data/kkaigo/raw"))
 OUT_DIR = ROOT / "php" / "kkaigo_data"
 OUT = OUT_DIR / "kkaigo.sqlite"
+# 掲載の削除を頼まれた法人（data/takedown.json）。法人番号か事業所番号が当たれば offices・gone に入れない。
+_TD = json.loads((ROOT / "data" / "takedown.json").read_text(encoding="utf-8")) if (ROOT / "data" / "takedown.json").exists() else {"corps": []}
+TAKEDOWN_CORP_NOS = {c["corp_no"] for c in _TD["corps"] if c.get("corp_no")}
+TAKEDOWN_OFFICE_NOS = {no for c in _TD["corps"] for no in c.get("office_nos", [])}
+
+
+def taken_down(r: dict) -> bool:
+    return r["法人番号"].strip() in TAKEDOWN_CORP_NOS or r["事業所番号"].strip() in TAKEDOWN_OFFICE_NOS
 KINDS = {
     "110": "訪問介護", "430": "居宅介護支援",
     "760": "定期巡回・随時対応型訪問介護看護", "710": "夜間対応型訪問介護",
@@ -226,6 +234,9 @@ def main() -> int:
             print(f"  ! {kind}: {p} が無い", file=sys.stderr)
             continue
         for r in read_csv(p):
+            if taken_down(r):
+                print(f"  掲載削除の依頼で外す: {r['法人の名称'].strip()} {r['事業所名'].strip()}")
+                continue
             pref, city = r["都道府県名"].strip(), r["市区町村名"].strip()
             conn.execute("""INSERT INTO offices
                 (kind,office_no,name,name_kana,name_core,corp,corp_no,corp_key,
@@ -256,7 +267,7 @@ def main() -> int:
                 ck = city_key(city)
                 tally[(pref, ck)] = tally.get((pref, ck), 0) + 1
                 no = r["事業所番号"].strip()
-                if no:
+                if no and not taken_down(r):
                     last_seen[(kind, no)] = (tp, r["事業所名"].strip(), pref, city, ck,
                                              r["法人の名称"].strip(), r["法人番号"].strip(),
                                              corp_key(r["法人の名称"]), capacity(code, r))
