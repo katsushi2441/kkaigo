@@ -397,6 +397,8 @@ function book_box($where) {
        . '<span style="display:block;font-size:17px;font-weight:800;color:var(--ink);margin:2px 0 4px">介護施設の選び方</span>'
        . '<span style="display:block;font-size:13.5px;line-height:1.7">特養・老健・介護医療院・有料老人ホーム・サ高住の違い、要介護認定、費用と負担限度額の見方、見学と体験で聞くこと、申し込みと契約を、厚生労働省の資料と全国の公表データをもとにまとめました。AI に読ませて、候補の比較や見学の質問づくりにも使えます。</span>'
        . '<span style="display:inline-block;margin-top:6px;font-size:13.5px;font-weight:700;color:var(--teal)">本の中身を見る ▸</span></span></a>';
+    // 本の紹介記事（exbridge.jp）と同じシリーズの本（2026-12-21・ref は kurage-kkaigo-<行き先>）
+    echo '<p class="src" style="margin:-4px 0 14px;font-size:13px;line-height:1.7">当社のブログにも書いています: <a href="https://exbridge.jp/vibeblog/2026-12-19-kaigo-shisetsu-erabikata-koukai-data.html#ref=kurage-kkaigo-exbridge-blog">介護施設の選び方｜公表データで分かること・分からないこと</a>（exbridge.jp）</p>';
 }
 
 function foot_html() {
