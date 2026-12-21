@@ -88,6 +88,31 @@ $LATEST = $META['latest_tp'];
 function h($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 function n($v) { return number_format((int)$v); }
 
+// ---- AI の検索に出典として引かれる形（2026-12-21）。冒頭に答えの1〜2文・見出しの下に出典/データ時点/最終更新日/件数。全ページ共通 ----
+/** 見出しの下に出す「出典・データ時点・最終更新日・件数」の1行。 */
+function src_line($extra = '') {
+    global $META, $LATEST;
+    $b = substr((string)(isset($META['built_at']) ? $META['built_at'] : ''), 0, 10);
+    return '<p class="src" style="margin:-4px 0 12px">出典：<a href="' . h($META['source_url']) . '" rel="nofollow">介護サービス情報公表システム（厚生労働省）</a>のオープンデータ'
+         . '／データ時点：' . h(tp_label($LATEST))
+         . ($b !== '' ? '／最終更新日：<time datetime="' . h($b) . '">' . h((int)substr($b, 0, 4) . '年' . (int)substr($b, 5, 2) . '月' . (int)substr($b, 8, 2) . '日') . '</time>' : '')
+         . ($extra !== '' ? '／' . h($extra) : '') . '</p>';
+}
+/** よくある質問（構造化データの FAQPage と同じ中身）を本文に出す。FAQPage はこれを出すページだけに付ける。 */
+function faq_html() {
+    if (empty($GLOBALS['FAQ_LD']['mainEntity'])) { return ''; }
+    $o = '<h2>よくある質問</h2><div class="panel">';
+    foreach ($GLOBALS['FAQ_LD']['mainEntity'] as $q) { $o .= '<h3>' . h($q['name']) . '</h3><p>' . h($q['acceptedAnswer']['text']) . '</p>'; }
+    return $o . '</div>';
+}
+/** 種別ごとの件数から「A n か所・B m か所など」を多い順に作る（冒頭の要約に使う）。 */
+function kinds_text($kc, $max = 4) {
+    uasort($kc, function ($x, $y) { return $y['n'] - $x['n']; });
+    $o = array();
+    foreach (array_slice($kc, 0, $max, true) as $k => $v) { $o[] = kl($k) . n($v['n']) . 'か所'; }
+    return implode('・', $o) . (count($kc) > $max ? 'など' : '');
+}
+
 /** 202603 → 2026年3月末 */
 function tp_label($tp) { global $META; static $L = null; if ($L === null) { $L = json_decode($META['tp_labels'], true); } return isset($L[$tp]) ? $L[$tp] : substr($tp, 0, 4) . '年' . (int)substr($tp, 4, 2) . '月'; }
 /** 制度名を、探している人が使う言葉に置き換える（訪問介護 → 訪問介護）。 */
@@ -299,6 +324,12 @@ function head_html($title, $desc, $canon, $ld_extra = null) {
             array('@type' => 'Question', 'name' => 'データはどこから取っていますか',
                   'acceptedAnswer' => array('@type' => 'Answer', 'text' => '厚生労働省「介護サービス情報公表システム」のオープンデータです。営利・非営利を問わず二次利用できる公開データで、毎年6月末・12月末時点のものが公開されます。')))),
     );
+    // FAQPage は、よくある質問を本文に出すページ（$SHOW_FAQ・トップ）にだけ付ける。本文に無い Q&A を構造化データに入れない（2026-12-21）
+    foreach ($graph as $i => $g) {
+        if ($g['@type'] === 'FAQPage') { $GLOBALS['FAQ_LD'] = $g; if (empty($GLOBALS['SHOW_FAQ'])) { unset($graph[$i]); } }
+        if ($g['@type'] === 'Dataset' && !empty($META['built_at'])) { $graph[$i]['dateModified'] = substr($META['built_at'], 0, 10); }
+    }
+    $graph = array_values($graph);
     // $ld_extra は1件でも、配列で複数渡してもよい（BreadcrumbList と ItemList を両方出すため）
     if ($ld_extra) {
         if (isset($ld_extra['@type'])) { $graph[] = $ld_extra; }
@@ -650,7 +681,9 @@ if (preg_match('#^office/(\d+)$#', $path, $m)) {
     head_html($title . '｜' . $SITE, $desc, '/office/' . $o['id'], $ld);
     echo '<h1>' . h($o['name']) . '</h1>';
     echo '<p class="lead"><span class="tag ' . kcls($o['kind']) . '">' . h(kl($o['kind'])) . '</span>'
-       . h($o['pref'] . $o['city'] . $o['addr']) . '</p>';
+       . h($o['name'] . 'は、' . $o['corp'] . 'が運営する' . kl($o['kind']) . 'の事業所で、所在地は' . $o['pref'] . (strpos($o['addr'], $o['city']) === 0 ? '' : $o['city']) . $o['addr'] . 'です。'
+           . ($o['capacity'] !== null ? '定員は' . n($o['capacity']) . '人です。' : '') . tp_label($LATEST) . '時点の公表データに載っています。') . '</p>'
+       . src_line('事業所番号 ' . $o['office_no']);
     op_jump();
     echo '<div class="panel"><div class="grid">';
     $nct = no_cap_text($o['kind']);
@@ -896,7 +929,8 @@ if (preg_match('#^pref/([^/]+)$#', $path, $m)) {
           . '住所・電話・運営法人・定員（公表されているもの）つき。2024年12月末から2026年6月末までの1年半に公表データから消えた事業所は' . n($gone_after) . '件。' . tp_label($LATEST) . '時点。';
     head_html($title . '｜' . $SITE, $desc, '/pref/' . rawurlencode($pref));
     echo '<h1>' . h($pref) . 'の介護事業所</h1>';
-    echo '<p class="lead">' . h(tp_label($LATEST)) . '時点で公表されている特別養護老人ホーム・介護老人保健施設・有料老人ホーム・デイサービス・ショートステイ・訪問介護・ケアマネ事業所など' . count($KINDS) . '種別の事業所を市区町村別にまとめました。</p>';
+    echo '<p class="lead">' . h($pref . 'で公表されている介護事業所は計' . n($total) . 'か所で、' . kinds_text($kc) . 'です（' . tp_label($LATEST) . '時点）。市区町村別にまとめました。') . '</p>'
+       . src_line('掲載：計' . n($total) . 'か所');
     echo '<div class="panel"><div class="grid">';
     foreach ($KINDS as $k) {
         $v = isset($kc[$k]) ? $kc[$k] : null;
@@ -1041,8 +1075,8 @@ if (preg_match('#^city/([^/]+)/([^/]+?)(?:/(?!k/)([^/]+))?(?:/k/([^/]+))?$#', $p
     head_html($title . '｜' . $SITE, $desc, $here, $ld);
 
     echo '<h1>' . h($place) . 'の' . ($kind1 ? h(kl($kind1)) : '介護事業所') . '</h1>';
-    echo '<p class="lead">' . h(tp_label($LATEST)) . '時点で公表されている事業所です。<strong>空き状況は公表されていません</strong>——受けてもらえるかは事業所か地域包括支援センターに聞くしかありません。'
-       . ($ward ? ' <a href="' . h($SELF . '/city/' . rawurlencode($pref) . '/' . rawurlencode($ck)) . '">' . h($ck) . '全体を見る</a>' : '') . '</p>';
+    echo '<p class="lead">' . h($kind1 ? $place . 'で公表されている' . kl($kind1) . 'は' . n($total) . 'か所' . (!empty($cap1) ? '、定員は計' . n($cap1) . '人' : '') . 'です（' . tp_label($LATEST) . '時点）。' : $place . 'で公表されている介護事業所は計' . n($total) . 'か所で、' . kinds_text($kc) . 'です（' . tp_label($LATEST) . '時点）。') . '<strong>空き状況は公表されていません</strong>——受けてもらえるかは事業所か地域包括支援センターに聞くしかありません。'
+       . ($ward ? ' <a href="' . h($SELF . '/city/' . rawurlencode($pref) . '/' . rawurlencode($ck)) . '">' . h($ck) . '全体を見る</a>' : '') . '</p>' . src_line('掲載：計' . n($total) . 'か所');
     echo '<div class="panel"><div class="grid">';
     $cbase = '/city/' . rawurlencode($pref) . '/' . rawurlencode($ck) . ($ward ? '/' . rawurlencode($ward) : '');
     foreach ($KINDS as $k) {
@@ -1330,13 +1364,15 @@ if ($q !== '' && $pref && $ck) {
           . count($KINDS) . '種別・全国' . n($NAT['total']) . 'か所の介護事業所を距離順に表示します。'
           . '定員（公表されているもの）、市区町村ごとの公表件数の推移、公表データから消えた事業所、運営法人ごとの事業所数も見られます。国のオープンデータのみ使用。';
 }
+$SHOW_FAQ = ($q === '');   // よくある質問を本文に出すのはトップだけ（FAQPage もトップだけ）
 head_html($title . '｜' . $SITE, $desc, '/');
 
 echo '<h1>' . ($q !== '' ? h(($pref && $ck) ? $place_here . 'の介護事業所' : '検索結果') : '介護事業所を住所から探す（特養・デイサービス・訪問介護ほか17種別）') . '</h1>';
 if ($q === '') {
     echo '<p class="lead">住所を入れると、近くにある特別養護老人ホーム・介護老人保健施設・有料老人ホーム・デイサービス・ショートステイ・訪問介護・ケアマネ事業所（居宅介護支援）など' . count($KINDS) . '種別の介護事業所を近い順に出します。'
        . '国が公開しているデータだけを使っています。<strong>空き状況は公表されていないので扱いません。</strong>'
-       . '受けてもらえるかは事業所か地域包括支援センターに聞くしかありません。利用には要介護・要支援の認定が要ります。</p>';
+       . '受けてもらえるかは事業所か地域包括支援センターに聞くしかありません。利用には要介護・要支援の認定が要ります。</p>'
+       . src_line('掲載：全国' . n($NAT['total']) . '事業所');
 }
 echo '<div class="panel">';
 search_form($q, $kind, $km);
@@ -1468,4 +1504,5 @@ if ($q !== '') {
     echo '</p></div>';
 }
 book_box($q !== '' ? 'search' : 'top');
+if ($q === '') { echo faq_html(); }
 foot_html();
